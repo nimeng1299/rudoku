@@ -13,7 +13,7 @@ pub use geometry::{Cell, Unit, UnitKind};
 pub use input::InputError;
 pub use session::{NextStep, Proposal, Record, Session};
 pub use step::{Step, StepError, Support};
-pub use techniques::Techniques;
+pub use techniques::{Technique, Techniques};
 
 use std::fmt;
 

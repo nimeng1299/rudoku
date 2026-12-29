@@ -36,8 +36,9 @@ impl Rudoku {
                 .w_fill()
                 .muted();
             let mut techniques = self.session.techniques();
-            ui.switch(&mut techniques.naked_single, "唯一候选");
-            ui.switch(&mut techniques.pointing, "宫内锁定");
+            for (kind, enabled) in techniques.options() {
+                ui.switch(enabled, kind.name());
+            }
             if techniques != self.session.techniques() {
                 self.session.set_techniques(techniques);
                 self.resume();

@@ -1,7 +1,7 @@
 use crate::play::{Explanation, Layer, View};
 use crate::{BLUE, GREEN, PALE_BLUE, RED, Rudoku, tag, technique_names};
 use cpui::{IconName as Icon, Ui};
-use rudoku::Step;
+use rudoku::{Step, Techniques};
 use std::fmt::{Display, Write};
 
 fn list(items: impl IntoIterator<Item = impl Display>) -> String {
@@ -17,6 +17,15 @@ impl Explanation<'_> {
         let mut text = String::new();
         let support = self.support;
         match self.step {
+            Step::FullHouse { .. } => {
+                let mut filled = support
+                    .occupied
+                    .iter()
+                    .filter_map(|&c| self.before.value(c).digit())
+                    .collect::<Vec<_>>();
+                filled.sort_unstable();
+                write!(text, "已填数字为 {}。", list(filled)).unwrap();
+            }
             Step::Pointing { block, digit, .. } => {
                 for row in block.cells().as_chunks::<3>().0 {
                     if row.iter().all(|c| support.occupied.contains(c)) {
@@ -43,6 +52,18 @@ impl Explanation<'_> {
                     .filter_map(|c| self.before.value(*c).digit());
                 write!(text, "同行、同列或同宫已有 {}。", list(blocked)).unwrap();
             }
+            Step::HiddenSingle { .. }
+            | Step::Claiming { .. }
+            | Step::NakedPair { .. }
+            | Step::HiddenPair { .. } => {
+                if !support.occupied.is_empty() {
+                    write!(text, "{} 已填数。", list(&support.occupied)).unwrap();
+                }
+                for &cell in &support.blockers {
+                    let digit = self.before.value(cell).digit().unwrap();
+                    write!(text, "{cell} 已有 {digit}。").unwrap();
+                }
+            }
             _ => {}
         }
         for (cell, digit, step) in &support.exclusions {
@@ -52,28 +73,28 @@ impl Explanation<'_> {
     }
 
     fn effects(self) -> String {
-        match self.step {
-            Step::Pointing { targets, digit, .. } => {
-                let changes = targets.iter().map(|&cell| {
-                    let digits = self.before.candidates(cell);
-                    let remaining = digits.iter().filter(|d| d != digit);
-                    format!(
-                        "{cell} 从 {{{}}} 变为 {{{}}}",
-                        list(digits.iter()),
-                        list(remaining)
-                    )
-                });
-                format!("{}。本步不填数。", changes.collect::<Vec<_>>().join("，"))
+        if let Some((_, digit, peers)) = self.step.placement() {
+            if peers.is_empty() {
+                return "其他格的候选不变。".to_owned();
             }
-            Step::NakedSingle { digit, peers, .. } if !peers.is_empty() => {
-                format!(
-                    "{} 同步删除候选 {digit}，共 {} 处。",
-                    list(peers),
-                    peers.len()
-                )
-            }
-            Step::NakedSingle { .. } => "其他格的候选不变。".to_owned(),
+            return format!(
+                "{} 同步删除候选 {digit}，共 {} 处。",
+                list(peers),
+                peers.len()
+            );
         }
+        let removals = self.step.eliminations();
+        let changes = removals.chunk_by(|a, b| a.0 == b.0).map(|group| {
+            let cell = group[0].0;
+            let digits = self.before.candidates(cell);
+            let remaining = digits.iter().filter(|&d| !group.contains(&(cell, d)));
+            format!(
+                "{cell} 从 {{{}}} 变为 {{{}}}",
+                list(digits.iter()),
+                list(remaining)
+            )
+        });
+        format!("{}。本步不填数。", changes.collect::<Vec<_>>().join("，"))
     }
 
     fn show(self, ui: &mut Ui<'_>) {
@@ -81,11 +102,14 @@ impl Explanation<'_> {
             ui.text(self.step.hint()).w_fill().line_height(24);
             return;
         }
-        ui.text(self.details())
-            .w_fill()
-            .text_size(14)
-            .line_height(22)
-            .muted();
+        let details = self.details();
+        if !details.is_empty() {
+            ui.text(details)
+                .w_fill()
+                .text_size(14)
+                .line_height(22)
+                .muted();
+        }
         ui.text(self.step.reason()).w_fill().line_height(23);
         if self.layer == Layer::Conclusion {
             ui.column()
@@ -159,19 +183,19 @@ impl Rudoku {
             View::Review { index, after } => self.replay(ui, index, after),
             View::Complete => {
                 let history = self.session.history();
-                let singles = history
-                    .iter()
-                    .filter(|r| matches!(r.step, Step::NakedSingle { .. }))
-                    .count();
                 ui.text("已完成，全部 27 个单元均符合规则。")
                     .w_fill()
                     .text_color(GREEN);
-                ui.text(format_args!(
-                    "唯一候选 {singles} 步，宫内锁定 {} 步。",
-                    history.len() - singles
-                ))
-                .muted()
-                .w_fill();
+                if !history.is_empty() {
+                    let counts = Techniques::default().enabled().filter_map(|kind| {
+                        let count = history.iter().filter(|r| r.step.kind() == kind).count();
+                        (count > 0).then(|| format!("{} {count} 步", kind.name()))
+                    });
+                    ui.text(format_args!("{}。", list(counts)))
+                        .muted()
+                        .w_fill()
+                        .line_height(22);
+                }
             }
             View::Conflict(reason) => {
                 ui.text(format_args!("局部矛盾 · {reason}。"))
@@ -181,7 +205,7 @@ impl Rudoku {
             }
             View::Stuck => {
                 let techniques = self.session.techniques();
-                if techniques.naked_single || techniques.pointing {
+                if techniques != Techniques::NONE {
                     ui.text("目前启用的技巧找不到下一步。").w_fill();
                     ui.text(format_args!(
                         "已检查的技巧为{}。可在「技巧设置」中调整。",

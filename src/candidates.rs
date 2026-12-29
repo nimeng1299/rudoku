@@ -36,6 +36,16 @@ impl fmt::Display for Digit {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Candidates(u16);
 
+impl FromIterator<Digit> for Candidates {
+    fn from_iter<T: IntoIterator<Item = Digit>>(digits: T) -> Self {
+        Self(
+            digits
+                .into_iter()
+                .fold(0, |mask, digit| mask | (1 << digit.index())),
+        )
+    }
+}
+
 impl Candidates {
     pub const EMPTY: Self = Self(0);
     pub const ALL: Self = Self(0x1ff);

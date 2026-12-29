@@ -295,22 +295,29 @@ impl Rudoku {
                 ));
                 if width >= 640.0 {
                     ui.spacer();
-                    ui.text(format_args!(
-                        "启用技巧  {}",
-                        technique_names(self.session.techniques())
-                    ));
+                    let techniques = self.session.techniques();
+                    if width < 960.0 {
+                        ui.text(format_args!(
+                            "启用技巧  {} 项",
+                            techniques.enabled().count()
+                        ));
+                    } else {
+                        ui.text(format_args!("启用技巧  {}", technique_names(techniques)));
+                    }
                 }
             });
     }
 }
 
-fn technique_names(techniques: Techniques) -> &'static str {
-    match (techniques.naked_single, techniques.pointing) {
-        (true, true) => "唯一候选、宫内锁定",
-        (true, false) => "唯一候选",
-        (false, true) => "宫内锁定",
-        (false, false) => "无",
+fn technique_names(techniques: Techniques) -> String {
+    if techniques == Techniques::NONE {
+        return "无".to_owned();
     }
+    techniques
+        .enabled()
+        .map(|t| t.name())
+        .collect::<Vec<_>>()
+        .join("、")
 }
 
 fn divider(ui: &mut Ui<'_>) {

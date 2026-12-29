@@ -56,8 +56,10 @@ enum Mark {
     None,
     Focus,
     Blocker,
-    Circle(Digit),
-    Remove(Digit),
+    Notes {
+        circled: Candidates,
+        removed: Candidates,
+    },
     Place(Digit),
     Changed,
     Conflict,
@@ -65,53 +67,104 @@ enum Mark {
 
 impl Explanation<'_> {
     fn mark(self, cell: Cell) -> Mark {
+        if self.layer == Layer::Direction {
+            return match self.step {
+                Step::NakedSingle { cell: target, .. } if *target == cell => Mark::Focus,
+                _ => Mark::None,
+            };
+        }
         let conclusion = self.layer == Layer::Conclusion;
+        let mut circled = Candidates::EMPTY;
+        let mut removed = Candidates::EMPTY;
         match self.step {
             Step::Pointing {
                 digit,
                 positions,
                 targets,
                 ..
+            }
+            | Step::Claiming {
+                digit,
+                positions,
+                targets,
+                ..
             } => {
-                if !self.after && self.layer != Layer::Direction {
-                    if positions.contains(&cell) {
-                        return Mark::Circle(*digit);
-                    }
-                    if self.support.blockers.contains(&cell) {
-                        return Mark::Blocker;
-                    }
+                if positions.contains(&cell) {
+                    circled = [*digit].into_iter().collect();
                 }
                 if conclusion && targets.contains(&cell) {
-                    return if self.after {
-                        Mark::Changed
-                    } else {
-                        Mark::Remove(*digit)
-                    };
+                    removed = [*digit].into_iter().collect();
                 }
             }
-            Step::NakedSingle {
+            Step::FullHouse {
+                cell: target,
+                digit,
+                peers,
+                ..
+            }
+            | Step::HiddenSingle {
+                cell: target,
+                digit,
+                peers,
+                ..
+            }
+            | Step::NakedSingle {
                 cell: target,
                 digit,
                 peers,
             } => {
                 if cell == *target {
-                    return match self.layer {
-                        Layer::Direction => Mark::Focus,
-                        Layer::Evidence => Mark::Circle(*digit),
-                        Layer::Conclusion if self.after => Mark::Changed,
-                        Layer::Conclusion => Mark::Place(*digit),
-                    };
+                    if conclusion {
+                        return if self.after {
+                            Mark::Changed
+                        } else {
+                            Mark::Place(*digit)
+                        };
+                    }
+                    circled = [*digit].into_iter().collect();
                 }
                 if conclusion && peers.contains(&cell) {
-                    return if self.after {
-                        Mark::Changed
-                    } else {
-                        Mark::Remove(*digit)
-                    };
+                    removed = [*digit].into_iter().collect();
+                }
+            }
+            Step::NakedPair {
+                cells,
+                digits,
+                targets,
+                ..
+            }
+            | Step::HiddenPair {
+                cells,
+                digits,
+                targets,
+                ..
+            } => {
+                // For hidden pairs the evidence and the deletions share a cell.
+                if cells.contains(&cell) {
+                    circled = digits.iter().copied().collect();
+                }
+                if conclusion {
+                    removed = targets
+                        .iter()
+                        .filter_map(|&(c, d)| (c == cell).then_some(d))
+                        .collect();
                 }
             }
         }
-        Mark::None
+        if self.after {
+            return if removed.is_empty() {
+                Mark::None
+            } else {
+                Mark::Changed
+            };
+        }
+        if !circled.is_empty() || !removed.is_empty() {
+            Mark::Notes { circled, removed }
+        } else if self.support.blockers.contains(&cell) {
+            Mark::Blocker
+        } else {
+            Mark::None
+        }
     }
 }
 
@@ -272,10 +325,13 @@ impl Grid {
             let center = (x + pitch / 2.0, y + pitch / 2.0);
             let mark = content.mark(cell);
             let bg = match mark {
-                Mark::Remove(_) | Mark::Conflict => Color::hex(0xffedf0),
-                Mark::Focus | Mark::Blocker | Mark::Circle(_) | Mark::Place(_) | Mark::Changed => {
-                    Color::hex(0xe3f7f0)
-                }
+                Mark::Conflict => Color::hex(0xffedf0),
+                Mark::Notes { circled, .. } if circled.is_empty() => Color::hex(0xffedf0),
+                Mark::Focus
+                | Mark::Blocker
+                | Mark::Notes { .. }
+                | Mark::Place(_)
+                | Mark::Changed => Color::hex(0xe3f7f0),
                 _ if cell == selected => PALE_BLUE,
                 _ if Some(cell) == hover => Color::hex(0xf1f5fb),
                 _ => WHITE,
@@ -316,24 +372,24 @@ impl Grid {
             p.line((AXIS, t), (axis(9), t), width, color);
         }
         if let Content::Puzzle {
-            explanation:
-                Some(Explanation {
-                    step: Step::Pointing { block, .. },
-                    after: false,
-                    ..
-                }),
+            explanation: Some(exp),
             ..
         } = content
+            && !exp.after
+            && let Some(unit) = exp.step.focus_unit()
         {
-            let origin = block.cells()[0];
-            outline(
-                p,
-                axis(origin.col()) + 1.0,
-                axis(origin.row()) + 1.0,
-                3.0 * pitch - 2.0,
-                3.0,
-                GREEN,
+            let cells = unit.cells();
+            let (left, top) = (axis(cells[0].col()) + 1.0, axis(cells[0].row()) + 1.0);
+            let (right, bottom) = (
+                axis(cells[8].col() + 1) - 1.0,
+                axis(cells[8].row() + 1) - 1.0,
             );
+            for x in [left, right] {
+                p.line((x, top), (x, bottom), 3.0, GREEN);
+            }
+            for y in [top, bottom] {
+                p.line((left, y), (right, y), 3.0, GREEN);
+            }
         }
     }
 }
@@ -350,8 +406,9 @@ fn draw_notes(
     let font = Font::ui((small * 0.70).max(11.0)).weight(FontWeight::MEDIUM);
     for digit in digits.iter() {
         let color = match mark {
-            Mark::Circle(d) | Mark::Place(d) if digit == d => GREEN,
-            Mark::Remove(d) if digit == d => RED,
+            Mark::Place(d) if digit == d => GREEN,
+            Mark::Notes { circled, .. } if circled.contains(digit) => GREEN,
+            Mark::Notes { removed, .. } if removed.contains(digit) => RED,
             _ if notes => Color::hex(0x596b87),
             _ => continue,
         };
@@ -363,8 +420,10 @@ fn draw_notes(
         centered(p, font, at, DIGITS[idx], color);
         let radius = small * 0.46;
         match mark {
-            Mark::Circle(d) if digit == d => p.circle(at, radius, 1.6, GREEN),
-            Mark::Remove(d) if digit == d => {
+            Mark::Notes { circled, .. } if circled.contains(digit) => {
+                p.circle(at, radius, 1.6, GREEN)
+            }
+            Mark::Notes { removed, .. } if removed.contains(digit) => {
                 p.line((at.0 - radius, at.1), (at.0 + radius, at.1), 1.9, RED)
             }
             _ => {}

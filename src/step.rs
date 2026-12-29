@@ -1,14 +1,28 @@
 use std::fmt;
 
-use crate::{Board, Cell, Change, ChangeError, Digit, StepId, Unit, UnitKind, Value};
+use crate::{Board, Cell, Change, ChangeError, Digit, StepId, Technique, Unit, Value};
+
+mod verify;
 
 /// Evidence and all effects of one deduction. Cell lists are in row-major order.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Step {
+    FullHouse {
+        unit: Unit,
+        cell: Cell,
+        digit: Digit,
+        peers: Vec<Cell>,
+    },
     NakedSingle {
         cell: Cell,
         digit: Digit,
         /// Peers losing this candidate as a direct result of the placement.
+        peers: Vec<Cell>,
+    },
+    HiddenSingle {
+        unit: Unit,
+        cell: Cell,
+        digit: Digit,
         peers: Vec<Cell>,
     },
     Pointing {
@@ -19,6 +33,28 @@ pub enum Step {
         positions: Vec<Cell>,
         /// All positions for it on the line outside the block.
         targets: Vec<Cell>,
+    },
+    Claiming {
+        line: Unit,
+        block: Unit,
+        digit: Digit,
+        /// All positions on the line, with removals confined to the rest of the block.
+        positions: Vec<Cell>,
+        targets: Vec<Cell>,
+    },
+    NakedPair {
+        unit: Unit,
+        cells: [Cell; 2],
+        digits: [Digit; 2],
+        /// Other cells losing either or both pair digits, ordered by cell then digit.
+        targets: Vec<(Cell, Digit)>,
+    },
+    HiddenPair {
+        unit: Unit,
+        cells: [Cell; 2],
+        digits: [Digit; 2],
+        /// Non-pair digits removed from the two cells, ordered by cell then digit.
+        targets: Vec<(Cell, Digit)>,
     },
 }
 
@@ -32,6 +68,30 @@ pub struct Support {
 }
 
 impl Support {
+    fn restrict_positions(
+        &mut self,
+        board: &Board,
+        unit: Unit,
+        positions: &[Cell],
+        digits: &[Digit],
+    ) {
+        for cell in unit.cells() {
+            if board.value(cell) != Value::Empty {
+                self.occupied.push(cell);
+            } else if !positions.contains(&cell) {
+                for &digit in digits {
+                    self.explain_absence(board, cell, digit);
+                }
+            }
+        }
+    }
+
+    fn restrict_digits(&mut self, board: &Board, cell: Cell, digits: &[Digit]) {
+        for other in Digit::all().filter(|d| !digits.contains(d)) {
+            self.explain_absence(board, cell, other);
+        }
+    }
+
     fn explain_absence(&mut self, board: &Board, cell: Cell, digit: Digit) {
         if let Some(by) = board.blockers(cell, digit).next() {
             if !self.blockers.contains(&by) {
@@ -77,49 +137,134 @@ impl Step {
     pub(crate) fn support(&self, board: &Board) -> Support {
         let mut support = Support::default();
         match self {
+            Self::FullHouse { unit, cell, .. } => {
+                support.restrict_positions(board, *unit, &[*cell], &[]);
+            }
             Self::NakedSingle { cell, digit, .. } => {
-                for other in Digit::all().filter(|d| d != digit) {
-                    support.explain_absence(board, *cell, other);
-                }
+                support.restrict_digits(board, *cell, &[*digit]);
+            }
+            Self::HiddenSingle {
+                unit, cell, digit, ..
+            } => {
+                support.restrict_positions(board, *unit, &[*cell], &[*digit]);
             }
             Self::Pointing {
-                block,
+                block: unit,
+                digit,
+                positions,
+                ..
+            }
+            | Self::Claiming {
+                line: unit,
                 digit,
                 positions,
                 ..
             } => {
-                for cell in block.cells() {
-                    if board.value(cell) != Value::Empty {
-                        support.occupied.push(cell);
-                    } else if !positions.contains(&cell) {
-                        support.explain_absence(board, cell, *digit);
-                    }
+                support.restrict_positions(board, *unit, positions, &[*digit]);
+            }
+            Self::NakedPair { cells, digits, .. } => {
+                for &cell in cells {
+                    support.restrict_digits(board, cell, digits);
                 }
+            }
+            Self::HiddenPair {
+                unit,
+                cells,
+                digits,
+                ..
+            } => {
+                support.restrict_positions(board, *unit, cells, digits);
             }
         }
         support
     }
 
-    pub fn technique(&self) -> &'static str {
+    pub fn kind(&self) -> Technique {
         match self {
-            Self::NakedSingle { .. } => "唯一候选",
-            Self::Pointing { .. } => "宫内锁定",
+            Self::FullHouse { .. } => Technique::FullHouse,
+            Self::NakedSingle { .. } => Technique::NakedSingle,
+            Self::HiddenSingle { .. } => Technique::HiddenSingle,
+            Self::Pointing { .. } => Technique::Pointing,
+            Self::Claiming { .. } => Technique::Claiming,
+            Self::NakedPair { .. } => Technique::NakedPair,
+            Self::HiddenPair { .. } => Technique::HiddenPair,
+        }
+    }
+
+    pub fn technique(&self) -> &'static str {
+        self.kind().name()
+    }
+
+    /// Unit to inspect first. A naked single only needs its own cell.
+    pub fn focus_unit(&self) -> Option<Unit> {
+        match self {
+            Self::NakedSingle { .. } => None,
+            Self::FullHouse { unit, .. }
+            | Self::HiddenSingle { unit, .. }
+            | Self::NakedPair { unit, .. }
+            | Self::HiddenPair { unit, .. } => Some(*unit),
+            Self::Pointing { block, .. } => Some(*block),
+            Self::Claiming { line, .. } => Some(*line),
+        }
+    }
+
+    /// A placement and its ordinary peer removals, distinct from logical exclusions.
+    pub fn placement(&self) -> Option<(Cell, Digit, &[Cell])> {
+        match self {
+            Self::FullHouse {
+                cell, digit, peers, ..
+            }
+            | Self::NakedSingle { cell, digit, peers }
+            | Self::HiddenSingle {
+                cell, digit, peers, ..
+            } => Some((*cell, *digit, peers)),
+            _ => None,
+        }
+    }
+
+    /// Explicit logical exclusions only, grouped by cell in row-major order.
+    pub fn eliminations(&self) -> Vec<(Cell, Digit)> {
+        match self {
+            Self::Pointing { digit, targets, .. } | Self::Claiming { digit, targets, .. } => {
+                targets.iter().map(|&cell| (cell, *digit)).collect()
+            }
+            Self::NakedPair { targets, .. } | Self::HiddenPair { targets, .. } => targets.clone(),
+            _ => Vec::new(),
         }
     }
 
     /// Direct attention to the evidence without naming the conclusion.
     pub fn hint(&self) -> String {
         match self {
+            Self::FullHouse { unit, .. } => format!("看看{unit}，最后一个空格还缺哪个数字？"),
             Self::NakedSingle { cell, .. } => format!("看看 {cell}，还剩几个候选？"),
-            Self::Pointing { block, digit, .. } => {
-                format!("看看{block}，哪些格子还能放 {digit}？")
+            Self::HiddenSingle { unit, digit, .. } => {
+                format!("看看{unit}，数字 {digit} 还有几处可放？")
+            }
+            Self::Pointing { block, digit, .. } => format!("看看{block}，哪些格子还能放 {digit}？"),
+            Self::Claiming { line, digit, .. } => {
+                format!("看看{line}，能放 {digit} 的格子在哪几个宫？")
+            }
+            Self::NakedPair { unit, .. } => format!("看看{unit}，哪两格都只剩相同的两个候选？"),
+            Self::HiddenPair { unit, .. } => {
+                format!("看看{unit}，哪两个数字都只能放在相同的两格？")
             }
         }
     }
 
     pub fn reason(&self) -> String {
         match self {
+            Self::FullHouse {
+                unit, cell, digit, ..
+            } => {
+                format!("{unit}只有 {cell} 还空着，已有的八个数字中只缺 {digit}。")
+            }
             Self::NakedSingle { cell, digit, .. } => format!("{cell} 只剩候选 {digit}。"),
+            Self::HiddenSingle {
+                unit, cell, digit, ..
+            } => {
+                format!("{unit}必须有一个 {digit}，只有 {cell} 能放。")
+            }
             Self::Pointing {
                 block,
                 line,
@@ -130,73 +275,66 @@ impl Step {
                 "{block}必须有一个 {digit}，只有 {} 能放。它们都在{line}，而{line}只能出现一次 {digit}。",
                 coordinates(positions)
             ),
+            Self::Claiming {
+                line,
+                block,
+                digit,
+                positions,
+                ..
+            } => format!(
+                "{line}必须有一个 {digit}，只有 {} 能放。它们都在{block}，所以{block}的 {digit} 也只能放在{line}。",
+                coordinates(positions)
+            ),
+            Self::NakedPair {
+                unit,
+                cells: [a, b],
+                digits: [x, y],
+                ..
+            } => format!(
+                "{unit}的 {a} 和 {b} 都只剩 {x}、{y}。两格不能填相同的数字，因此这两个数都不能再放在本单元的其他格。"
+            ),
+            Self::HiddenPair {
+                unit,
+                cells: [a, b],
+                digits: [x, y],
+                ..
+            } => format!(
+                "{unit}的 {x} 和 {y} 都只能放在 {a} 和 {b}。这两个数各占一格，因此这两格不能再放其他数字。"
+            ),
         }
     }
 
     pub fn action(&self) -> String {
         match self {
-            Self::NakedSingle { cell, digit, .. } => format!("在 {cell} 填入 {digit}"),
-            Self::Pointing { digit, targets, .. } => {
+            Self::FullHouse { cell, digit, .. }
+            | Self::NakedSingle { cell, digit, .. }
+            | Self::HiddenSingle { cell, digit, .. } => format!("在 {cell} 填入 {digit}"),
+            Self::Pointing { digit, targets, .. } | Self::Claiming { digit, targets, .. } => {
                 format!("删除 {} 的候选 {digit}", coordinates(targets))
             }
-        }
-    }
-
-    /// Independently check the premise and exact effect lists against the
-    /// pre-step cells, without relying on the recognizer's position index.
-    pub fn verify(&self, board: &Board) -> Result<(), StepError> {
-        match self {
-            Self::NakedSingle { cell, digit, peers } => {
-                if board.value(*cell) != Value::Empty
-                    || !board.candidates(*cell).iter().eq([*digit])
-                {
-                    return Err(StepError::InvalidEvidence);
-                }
-                let affected = Cell::all()
-                    .filter(|&other| cell.sees(other) && board.candidates(other).contains(*digit));
-                if !affected.eq(peers.iter().copied()) {
-                    return Err(StepError::InvalidEffects);
-                }
-            }
-            Self::Pointing {
-                block,
-                line,
-                digit,
-                positions,
-                targets,
-            } => {
-                let possible = |cell: &Cell| board.candidates(*cell).contains(*digit);
-                let in_block = block.cells().into_iter().filter(possible);
-                if block.kind() != UnitKind::Block
-                    || !matches!(line.kind(), UnitKind::Row | UnitKind::Column)
-                    || !board.missing(*block).contains(*digit)
-                    || !(2..=3).contains(&positions.len())
-                    || !in_block.eq(positions.iter().copied())
-                    || !positions.iter().all(|cell| cell.units().contains(line))
-                {
-                    return Err(StepError::InvalidEvidence);
-                }
-                let affected = line
-                    .cells()
-                    .into_iter()
-                    .filter(possible)
-                    .filter(|cell| !cell.units().contains(block));
-                if targets.is_empty() || !affected.eq(targets.iter().copied()) {
-                    return Err(StepError::InvalidEffects);
-                }
+            Self::NakedPair { targets, .. } | Self::HiddenPair { targets, .. } => {
+                let changes = targets
+                    .chunk_by(|a, b| a.0 == b.0)
+                    .map(|group| {
+                        let digits = group
+                            .iter()
+                            .map(|(_, d)| d.to_string())
+                            .collect::<Vec<_>>()
+                            .join("、");
+                        format!("{} 的候选 {digits}", group[0].0)
+                    })
+                    .collect::<Vec<_>>();
+                format!("删除 {}", changes.join("，"))
             }
         }
-        Ok(())
     }
 
     pub(crate) fn apply(&self, board: &Board) -> Result<Board, StepError> {
         self.verify(board)?;
-        match self {
-            Self::NakedSingle { cell, digit, .. } => board.after(Change::Place(*cell, *digit)),
-            Self::Pointing { digit, targets, .. } => {
-                let removals: Vec<_> = targets.iter().map(|&cell| (cell, *digit)).collect();
-                board.after(Change::Eliminate(&removals))
-            }
+        if let Some((cell, digit, _)) = self.placement() {
+            board.after(Change::Place(cell, digit))
+        } else {
+            board.after(Change::Eliminate(&self.eliminations()))
         }
         .map_err(StepError::Change)
     }

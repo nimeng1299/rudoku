@@ -10,11 +10,11 @@ const SAMPLE: &str =
     "984000000002500040001904002006097230003602000209035610195768423427351896638009751";
 const SINGLES: Techniques = Techniques {
     naked_single: true,
-    pointing: false,
+    ..Techniques::NONE
 };
 const POINTING: Techniques = Techniques {
-    naked_single: false,
     pointing: true,
+    ..Techniques::NONE
 };
 
 fn cell(row: usize, col: usize) -> Cell {
@@ -157,7 +157,8 @@ fn stopped_states_do_not_offer_an_action() {
     let mut almost = Session::new(puzzle.parse().unwrap());
     assert_eq!(
         preview(&almost).step(),
-        &Step::NakedSingle {
+        &Step::FullHouse {
+            unit: Unit::new(Block, 8).unwrap(),
             cell: cell(9, 9),
             digit: digit(9),
             peers: vec![]
@@ -303,7 +304,8 @@ fn pointing_requires_all_positions_on_the_line_and_all_outside_targets() {
 #[test]
 fn one_position_in_a_block_is_not_a_pointing_pair() {
     let block = Unit::new(Block, 0).unwrap();
-    let session = Session::new(exclude(&block.cells()[1..], 4));
+    let mut session = Session::new(exclude(&block.cells()[1..], 4));
+    session.set_techniques(POINTING);
     assert!(matches!(session.next_step().unwrap(), NextStep::Stuck(_)));
     let step = Step::Pointing {
         block,

@@ -1,6 +1,6 @@
 # Rudoku
 
-Rust + CPUI 的中文数独桌面应用。已完成[设计文档](docs/plan.zh-CN.md)阶段④，支持录题、分层提示、确认单步、撤销重做和历史回看。当前支持唯一候选和宫内锁定，可在「技巧设置」中分别开关。
+Rust + CPUI 的中文数独桌面应用。已完成[设计文档](docs/plan.zh-CN.md)阶段⑤的首版七项技巧，支持录题、分层提示、确认单步、撤销重做和历史回看。
 
 ## 运行
 
@@ -16,13 +16,35 @@ cargo run --locked
 
 点击「推理历史」中的记录，默认显示执行前的证据和目标。可对照执行后盘面，点击「返回当前」或按 Esc 退出回看。回看不改变进度。点击选格后可用方向键移动，点坐标旁的放大镜查看候选来源，追溯删数或填数步骤。关闭「显示候选」后仍会临时标出本步涉及的候选。
 
+### 技巧与次序
+
+七项技巧默认全部开启。每次请求提示都从表首开始检查，跳过已关闭的技巧和没有实际变化的模式。可在「技巧设置」中独立开关，更改设置会取消当前预览。
+
+| 顺序 | 技巧 | 观察与操作 |
+|---|---|---|
+| 1 | 最后一格 Full House | 宫、行或列只剩一格，填入缺数 |
+| 2 | 唯一候选 Naked Single | 看一个空格，只剩一个候选时填入 |
+| 3 | 唯一位置 Hidden Single | 看一个缺数，在该单元中只有一格能放时填入 |
+| 4 | 宫内锁定 Pointing | 宫内的某数只在同一行或列可放，删除这条行列在宫外的该候选 |
+| 5 | 行列指向宫 Claiming | 行或列中的某数只能放在同一宫，删除宫内其余行或列的该候选 |
+| 6 | 显性数对 Naked Pair | 两格都只剩相同的两个候选，从同一单元的其他格删除这两个数 |
+| 7 | 隐性数对 Hidden Pair | 两个数都只能放在相同的两格，从这两格删除其他候选 |
+
+同一技巧优先选证据格更少的推理，再按宫、行、列及单元编号、数字、目标坐标依次排序。数对可同时删除多格中的多个候选，整组删数只计一步。即使某格因此只剩一个候选，也要等下次提示再填。
+
+可粘贴以下 [HoDoKu 行列指向宫示例](https://hodoku.sourceforge.net/en/show_example.php?file=lc201&tech=Locked+Candidates+Type+2+%28Claiming%29) 的中间盘面。第 2 行只有 R2C2、R2C3 能放 7，第一步应删除左上宫 R3C2 的候选 7，第二步才填入 4。
+
+```text
+318005406000603810006080503864952137123476958795318264030500780000007305000039641
+```
+
 ### 换题
 
 点击「新建」逐格录入，或在「粘贴题目」中输入一行 81 格或九行九格。点击「载入题目」后，输入有误会保留草稿并提示位置，成功载入才会替换当前题目和历史。「重新开始」清空步骤并恢复当前题目的起始盘面。技巧用尽时仍可回看或调整启用范围，停住不能据此判断题目无解。
 
 ## 单步推理
 
-- 用 `Session::new(board)` 开始推理。`Session::next_step()` 只读当前盘面，返回已复核的提议、当前技巧用尽、已完成或局部矛盾。默认先找唯一候选，再找宫内锁定。用 `Session::set_techniques` 切换启用范围。
+- 用 `Session::new(board)` 开始推理。`Session::next_step()` 只读当前盘面，返回已复核的提议、当前技巧用尽、已完成或局部矛盾。用 `Session::set_techniques` 切换启用范围。例如 `Techniques { hidden_pair: true, ..Techniques::NONE }` 只启用隐性数对。
 - `proposal.step()` 包含必要证据和影响范围，`hint()`、`reason()`、`action()` 分别给出观察方向、理由和操作。`proposal.support()` 记录占用格、阻挡格及旧步骤的删数来源，可结合执行前快照核对。放弃提议不会改盘。`session.apply(&proposal)` 再次复核并一次提交，失败时保留原盘面和历史。
 - `session.undo()` 和 `session.redo()` 恢复快照。换题、切换技巧、提交、撤销或重做都会使旧提议失效。撤销后提交不同的步骤才会舍弃原来的重做路径。
 - `session.history()` 返回已执行的步骤及各自的技巧配置和结果。`session.snapshot(0)` 是起点，`session.snapshot(n)` 是第 n 步之后的盘面，回看不影响当前进度。
@@ -40,4 +62,4 @@ cargo run --locked
 cargo test --locked
 ```
 
-用 `cargo test --locked --bin rudoku` 运行 cpui-test 离屏交互测试，覆盖录入、分层标注、两步往返、历史回看和不同窗口尺寸。用 `cargo test --locked --test solver` 验证推理与历史，用 `cargo test --locked --test model` 验证盘面模型。
+用 `cargo test --locked --bin rudoku` 运行 cpui-test 离屏交互测试，覆盖录入、分层标注、技巧开关、历史回看和不同窗口尺寸。用 `cargo test --locked --test solver --test techniques` 验证规则、排序、复核与整题回放，用 `cargo test --locked --test model` 验证盘面模型。[规则样例](tests/fixtures/mod.rs) 记录了反向锁定、显性数对和隐性数对的中间盘面及原始链接。

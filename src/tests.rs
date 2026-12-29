@@ -3,6 +3,9 @@ use cpui::{Key, Shortcut};
 use cpui_test::{Harness, Role, Setup};
 use rudoku::{Board, Digit};
 
+#[path = "../tests/fixtures/mod.rs"]
+mod fixtures;
+
 const TARGET: Cell = Cell::new(2, 6).unwrap();
 
 fn window(width: u32, height: u32, scale: f32) -> Harness<Rudoku> {
@@ -304,7 +307,16 @@ fn technique_changes_navigation_and_restart_discard_old_previews() {
     let mut h = window(1040, 800, 1.0);
     preview(&mut h);
     click(&mut h, "技巧设置");
-    h.click(Role::Switch, "宫内锁定");
+    for name in [
+        "最后一格",
+        "唯一位置",
+        "宫内锁定",
+        "行列指向宫",
+        "显性数对",
+        "隐性数对",
+    ] {
+        h.click(Role::Switch, name);
+    }
     click(&mut h, "完成");
     assert!(matches!(h.app.view, View::Ready));
     click(&mut h, "提示");
@@ -347,7 +359,7 @@ fn complete_contradictory_and_empty_puzzles_have_distinct_stops() {
     );
     apply(&mut h);
     assert!(matches!(h.app.view, View::Complete));
-    assert!(has_text(&h, "唯一候选 1 步"));
+    assert!(has_text(&h, "最后一格 1 步"));
     assert!(h.find(Role::Button, "提示").is_none());
     click(&mut h, "重新开始");
     assert_eq!(h.app.current_board().filled_count(), 80);
@@ -397,11 +409,197 @@ fn scroll_back_to_the_first_of_many_steps_then_return_to_completion() {
     let newest = h.get(Role::Link, "9.  在 R9C9 填入 9").center();
     h.scroll_at(newest, 0.0, 240.0);
     h.settle();
-    h.click(Role::Link, "1.  在 R1C7 填入 9");
+    h.click(Role::Link, "1.  在 R3C2 填入 9");
     assert_eq!(h.app.current_board(), &puzzle.parse::<Board>().unwrap());
     click(&mut h, "查看执行后");
     assert_eq!(h.app.current_board().filled_count(), 73);
     click(&mut h, "返回当前");
     assert!(matches!(h.app.view, View::Complete));
     assert_eq!(h.app.session.history().len(), 9);
+}
+
+#[test]
+fn enabled_techniques_control_preview_stops_and_completion_counts() {
+    let mut h = window(1040, 800, 1.0);
+    let all = "最后一格、唯一候选、唯一位置、宫内锁定、行列指向宫、显性数对、隐性数对";
+    paste(&mut h, &".".repeat(81));
+    click(&mut h, "提示");
+    assert!(has_text(&h, &format!("已检查的技巧为{all}")));
+    click(&mut h, "技巧设置");
+    for name in all.split('、') {
+        h.click(Role::Switch, name);
+    }
+    click(&mut h, "完成");
+    click(&mut h, "提示");
+    assert!(has_text(&h, "尚未启用技巧"));
+    click(&mut h, "技巧设置");
+    h.click(Role::Switch, "唯一位置");
+    click(&mut h, "完成");
+    click(&mut h, "提示");
+    assert!(has_text(&h, "已检查的技巧为唯一位置。"));
+    paste(
+        &mut h,
+        "53467891267219534819834256785976142342685379171392485696153728428741963534528617.",
+    );
+    apply(&mut h);
+    assert!(has_text(&h, "唯一位置 1 步"));
+    assert!(!has_text(&h, "最后一格 1 步"));
+}
+
+#[test]
+fn hidden_single_uses_a_unit_even_when_the_target_has_all_nine_candidates() {
+    let mut h = window(1040, 800, 1.0);
+    paste(
+        &mut h,
+        "000000000000700000000000700070000000000000000000000000007000000000000000000000000",
+    );
+    click(&mut h, "提示");
+    assert!(has_text(&h, "看看第 1 宫，数字 7"));
+    click(&mut h, "展开证据");
+    assert!(has_text(&h, "只有 R1C1 能放"));
+    assert!(has_text(&h, "R2C4 已有 7"));
+    assert_eq!(h.app.current_board().candidates(cell(0, 0)).len(), 9);
+    click(&mut h, "显示结论");
+    assert!(has_text(&h, "在 R1C1 填入 7"));
+    click(&mut h, "应用本步");
+    assert_eq!(board_value(&h), "R1C1，推导数字 7");
+}
+
+#[test]
+fn claiming_and_pairs_show_exact_changes_and_replay_the_selected_target() {
+    let mut h = window(1120, 900, 1.0);
+    for (puzzle, name, evidence, effect, before, after) in [
+        (
+            fixtures::CLAIMING,
+            "行列指向宫",
+            "R2C2、R2C3",
+            "R3C2 从 {4、7} 变为 {4}",
+            "R3C2，候选 4、7",
+            "R3C2，候选 4",
+        ),
+        (
+            fixtures::NAKED_PAIR,
+            "显性数对",
+            "R8C3 和 R8C4",
+            "R8C2 从 {3、7} 变为 {7}",
+            "R8C2，候选 3、7",
+            "R8C2，候选 7",
+        ),
+        (
+            fixtures::HIDDEN_PAIR,
+            "隐性数对",
+            "R5C9 和 R7C9",
+            "R5C9 从 {1、6、9} 变为 {1、9}",
+            "R5C9，候选 1、6、9",
+            "R5C9，候选 1、9",
+        ),
+    ] {
+        paste(&mut h, puzzle);
+        click(&mut h, "提示");
+        assert!(!has_text(&h, evidence));
+        click(&mut h, "展开证据");
+        assert!(has_text(&h, name));
+        assert!(has_text(&h, evidence));
+        assert!(!has_text(&h, effect));
+        click(&mut h, "显示结论");
+        assert!(has_text(&h, effect));
+        click(&mut h, "应用本步");
+        assert_eq!(board_value(&h), after);
+        let action = h.app.session.history()[0].step.action();
+        h.click(Role::Link, &format!("1.  {action}"));
+        assert_eq!(board_value(&h), before);
+        assert!(has_text(&h, effect));
+        click(&mut h, "查看执行后");
+        assert_eq!(board_value(&h), after);
+        click(&mut h, "返回当前");
+    }
+}
+
+#[test]
+fn hidden_pair_can_circle_two_digits_and_strike_a_third_in_the_same_cell() {
+    let mut h = window(1120, 900, 1.0);
+    paste(&mut h, fixtures::HIDDEN_PAIR);
+    h.click(Role::Switch, "显示候选");
+    let board = h.get(Role::Image, "数独棋盘").rect();
+    let pitch = (board.w - 44.0) / 9.0;
+    let size = pitch / 3.0;
+    let marked = |h: &Harness<Rudoku>, digit: usize| {
+        let image = h.snapshot();
+        let x = (board.x + 22.0 + 8.0 * pitch + ((digit - 1) % 3) as f32 * size) as usize;
+        let y = (board.y + 22.0 + 4.0 * pitch + ((digit - 1) / 3) as f32 * size) as usize;
+        (3..size as usize - 3).any(|dy| {
+            let start = (y + dy) * image.width as usize + x;
+            // Only the green witnesses and red deletion count, not the blue
+            // selection border that moves to this cell after applying the step.
+            image.pixels[start + 3..start + size as usize - 3]
+                .iter()
+                .any(|&pixel| {
+                    let [_, r, g, b] = pixel.to_be_bytes();
+                    if digit == 6 {
+                        r.saturating_sub(g) > 80
+                    } else {
+                        g.saturating_sub(r) > 60 && g > b
+                    }
+                })
+        })
+    };
+    click(&mut h, "提示");
+    assert!(!marked(&h, 1));
+    click(&mut h, "展开证据");
+    assert!(marked(&h, 1) && marked(&h, 9) && !marked(&h, 6));
+    click(&mut h, "显示结论");
+    assert!(marked(&h, 1) && marked(&h, 9) && marked(&h, 6));
+    click(&mut h, "应用本步");
+    assert!(!marked(&h, 1) && !marked(&h, 9) && !marked(&h, 6));
+}
+
+#[test]
+fn technique_switches_and_done_button_fit_the_smallest_window() {
+    let mut h = window(440, 560, 1.0);
+    h.scroll_at((220.0, 400.0), 0.0, 1400.0);
+    h.settle();
+    click(&mut h, "技巧设置");
+    for kind in Techniques::default().enabled() {
+        let (x, y) = h.get(Role::Switch, kind.name()).center();
+        assert!(
+            (0.0..440.0).contains(&x) && (0.0..560.0).contains(&y),
+            "{kind:?} at {x}, {y}"
+        );
+        h.click(Role::Switch, kind.name());
+    }
+    click(&mut h, "完成");
+    assert_eq!(h.app.session.techniques(), Techniques::NONE);
+    assert!(h.find(Role::Switch, "隐性数对").is_none());
+}
+
+#[test]
+fn several_eliminations_per_cell_are_grouped_into_one_step() {
+    let mut h = window(1120, 900, 1.0);
+    paste(&mut h, fixtures::NAKED_PAIR);
+    click(&mut h, "技巧设置");
+    h.click(Role::Switch, "显性数对");
+    click(&mut h, "完成");
+    preview(&mut h);
+    for target in ["R8C7", "R8C9"] {
+        assert!(has_text(&h, &format!("{target} 的候选 2、7")));
+        assert!(has_text(
+            &h,
+            &format!("{target} 从 {{2、4、5、7}} 变为 {{4、5}}")
+        ));
+    }
+    click(&mut h, "应用本步");
+    assert_eq!(h.app.session.history().len(), 1);
+    for c in [cell(7, 6), cell(7, 8)] {
+        for d in [2, 7] {
+            assert_eq!(
+                h.app.current_board().excluded_by(c, Digit::new(d).unwrap()),
+                Some(1)
+            );
+        }
+    }
+    click(&mut h, "撤销");
+    assert_eq!(
+        h.app.current_board(),
+        &fixtures::NAKED_PAIR.parse::<Board>().unwrap()
+    );
 }

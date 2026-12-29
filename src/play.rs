@@ -49,8 +49,11 @@ pub struct Explanation<'a> {
 
 fn target(step: &Step) -> Cell {
     match step {
-        Step::Pointing { targets, .. } => targets[0],
-        Step::NakedSingle { cell, .. } => *cell,
+        Step::Pointing { targets, .. } | Step::Claiming { targets, .. } => targets[0],
+        Step::NakedPair { targets, .. } | Step::HiddenPair { targets, .. } => targets[0].0,
+        Step::FullHouse { cell, .. }
+        | Step::NakedSingle { cell, .. }
+        | Step::HiddenSingle { cell, .. } => *cell,
     }
 }
 
