@@ -36,8 +36,14 @@ impl Rudoku {
                 .w_fill()
                 .muted();
             let mut techniques = self.session.techniques();
-            for (kind, enabled) in techniques.options() {
-                ui.switch(enabled, kind.name());
+            for pair in techniques.options().chunks_mut(2) {
+                ui.row().w_fill().gap(12).children(|ui| {
+                    for (kind, enabled) in pair {
+                        ui.column().w_fill().children(|ui| {
+                            ui.switch(enabled, kind.name());
+                        });
+                    }
+                });
             }
             if techniques != self.session.techniques() {
                 self.session.set_techniques(techniques);
@@ -55,6 +61,7 @@ impl Rudoku {
                 "新建或粘贴题目后点击「载入题目」。重新开始会清空步骤，回到这道题的起点。",
                 "点击棋盘选格，按方向键移动。点坐标旁的放大镜可查候选来源。",
                 "用「提示」逐层查看推理。绿色标记表示依据或待填格，删除线表示待删候选。隐藏候选时仍会显示本步涉及的数字。",
+                "XY-Wing 的连线标出中心与两翼，结论中再连到删数格。简单着色用绿圈和紫框区分两组。",
                 "点击历史记录可对照执行前后。按 Esc 取消预览或退出回看。用撤销和重做改变实际进度。",
             ] {
                 ui.text(line).w_fill().line_height(23);

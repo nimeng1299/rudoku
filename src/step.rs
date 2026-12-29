@@ -79,6 +79,24 @@ pub enum Step {
         /// All remaining positions on the covers outside the bases.
         targets: Vec<Cell>,
     },
+    XYWing {
+        pivot: Cell,
+        /// In X, Y order. Both wings see the pivot.
+        wings: [Cell; 2],
+        /// Pivot XY (X < Y), wings XZ and YZ.
+        digits: [Digit; 3],
+        targets: Vec<Cell>,
+    },
+    SimpleColoring {
+        digit: Digit,
+        /// The two sides of one connected component, each in row-major order.
+        colors: [Vec<Cell>; 2],
+        /// Each unit has exactly two positions. After the first pair,
+        /// each link adds one cell of the opposite color.
+        links: Vec<Unit>,
+        /// A conflicting color, or outside cells seeing both colors.
+        targets: Vec<Cell>,
+    },
 }
 
 /// Additional facts explaining why the other positions/digits are unavailable.
@@ -221,6 +239,27 @@ impl Step {
                     support.restrict_positions(board, base, &corners, &[*digit]);
                 }
             }
+            Self::XYWing {
+                pivot,
+                wings: [a, b],
+                digits: [x, y, z],
+                ..
+            } => {
+                support.restrict_digits(board, &[*pivot], &[*x, *y]);
+                support.restrict_digits(board, &[*a], &[*x, *z]);
+                support.restrict_digits(board, &[*b], &[*y, *z]);
+            }
+            Self::SimpleColoring { links, digit, .. } => {
+                for &unit in links {
+                    let pair: Vec<_> = board.positions(unit, *digit).collect();
+                    support.restrict_positions(board, unit, &pair, &[*digit]);
+                }
+                // A row and a block can cite the same absence.
+                support.occupied.sort_unstable();
+                support.occupied.dedup();
+                support.exclusions.sort_unstable();
+                support.exclusions.dedup();
+            }
         }
         support
     }
@@ -237,6 +276,8 @@ impl Step {
             Self::NakedTriple { .. } => Technique::NakedTriple,
             Self::HiddenTriple { .. } => Technique::HiddenTriple,
             Self::XWing { .. } => Technique::XWing,
+            Self::XYWing { .. } => Technique::XYWing,
+            Self::SimpleColoring { .. } => Technique::SimpleColoring,
         }
     }
 
@@ -244,7 +285,7 @@ impl Step {
         self.kind().name()
     }
 
-    /// Unit to inspect first. A naked single only needs its own cell.
+    /// Unit to inspect first, if the hint starts with a unit.
     pub fn focus_unit(&self) -> Option<Unit> {
         self.focus_units().first().copied()
     }
@@ -252,7 +293,7 @@ impl Step {
     /// All units to outline before revealing the evidence.
     pub fn focus_units(&self) -> &[Unit] {
         match self {
-            Self::NakedSingle { .. } => &[],
+            Self::NakedSingle { .. } | Self::XYWing { .. } => &[],
             Self::FullHouse { unit, .. }
             | Self::HiddenSingle { unit, .. }
             | Self::NakedPair { unit, .. }
@@ -262,6 +303,7 @@ impl Step {
             | Self::Pointing { block: unit, .. }
             | Self::Claiming { line: unit, .. } => std::slice::from_ref(unit),
             Self::XWing { bases, .. } => bases,
+            Self::SimpleColoring { links, .. } => links.get(..1).unwrap_or_default(),
         }
     }
 
@@ -284,6 +326,12 @@ impl Step {
         match self {
             Self::Pointing { digit, targets, .. }
             | Self::Claiming { digit, targets, .. }
+            | Self::XYWing {
+                digits: [_, _, digit],
+                targets,
+                ..
+            }
+            | Self::SimpleColoring { digit, targets, .. }
             | Self::XWing { digit, targets, .. } => {
                 targets.iter().map(|&cell| (cell, *digit)).collect()
             }
@@ -324,6 +372,15 @@ impl Step {
             } => {
                 format!("看看{a}和{b}，数字 {digit} 的可放位置有什么共同点？")
             }
+            Self::XYWing { pivot, .. } => {
+                format!("看看 {pivot} 的两个候选。它能看到哪些也只有两个候选的格子？")
+            }
+            Self::SimpleColoring { links, digit, .. } => match links.first() {
+                Some(unit) => format!(
+                    "看看{unit}，{digit} 只能放在哪两格？沿着这两格找找，还有哪些单元也只剩两个位置？"
+                ),
+                None => format!("找找数字 {digit} 只剩两个位置的单元。"),
+            },
         }
     }
 
@@ -409,6 +466,34 @@ impl Step {
                     "{a}和{b}各要放一个 {digit}，都只能选{x}或{y}。两个 {digit} 不能同{cover}，所以这两{cover}各有一个 {digit} 落在这两{base}内。"
                 )
             }
+            Self::XYWing {
+                pivot,
+                wings: [a, b],
+                digits: [x, y, z],
+                ..
+            } => format!(
+                "中心格 {pivot} 只剩 {x}、{y}。中心填 {x} 时，{a} 只能填 {z}。中心填 {y} 时，{b} 只能填 {z}。两翼至少有一格是 {z}，同时看见两翼的格子都不能填 {z}。"
+            ),
+            Self::SimpleColoring { digit, colors, .. } => {
+                let premise = format!(
+                    "每条连线的两端恰有一格填 {digit}。沿线交替标记后，一组全是 {digit}，另一组都不能填 {digit}。"
+                );
+                for (side, name) in colors.iter().zip(["圆圈组", "方框组"]) {
+                    for &a in side {
+                        if let Some((b, unit)) = side
+                            .iter()
+                            .find_map(|&b| a.shared_unit(b).map(|unit| (b, unit)))
+                        {
+                            return format!(
+                                "{premise}这里有同色冲突。{name}的 {a} 和 {b} 同在{unit}，不能都填 {digit}，所以整组都不能填 {digit}。"
+                            );
+                        }
+                    }
+                }
+                format!(
+                    "{premise}未标记格若能同时看见一个圆圈和一个方框，就会受到异色夹击，不能填 {digit}。"
+                )
+            }
         }
     }
 
@@ -419,6 +504,12 @@ impl Step {
             | Self::HiddenSingle { cell, digit, .. } => format!("在 {cell} 填入 {digit}"),
             Self::Pointing { digit, targets, .. }
             | Self::Claiming { digit, targets, .. }
+            | Self::XYWing {
+                digits: [_, _, digit],
+                targets,
+                ..
+            }
+            | Self::SimpleColoring { digit, targets, .. }
             | Self::XWing { digit, targets, .. } => {
                 format!("删除 {} 的候选 {digit}", coordinates(targets))
             }

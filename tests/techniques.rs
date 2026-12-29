@@ -29,6 +29,18 @@ fn only(board: Board, kind: Technique) -> Session {
     session
 }
 
+fn before(first_disabled: Technique) -> Techniques {
+    let mut techniques = Techniques::default();
+    for (_, enabled) in techniques
+        .options()
+        .into_iter()
+        .skip_while(|(t, _)| *t != first_disabled)
+    {
+        *enabled = false;
+    }
+    techniques
+}
+
 fn preview(session: &Session) -> Proposal {
     let NextStep::Proposed(proposal) = session.next_step().unwrap() else {
         panic!("expected a step with {:?}", session.techniques())
@@ -316,14 +328,7 @@ fn actual_pair_examples_progress_after_all_five_simpler_techniques_stop() {
         ),
     ] {
         let mut session = Session::new(puzzle.parse().unwrap());
-        session.set_techniques(Techniques {
-            naked_pair: false,
-            hidden_pair: false,
-            naked_triple: false,
-            hidden_triple: false,
-            x_wing: false,
-            ..Techniques::default()
-        });
+        session.set_techniques(before(Technique::NakedPair));
         stuck(&session);
         session.set_techniques(Techniques::default());
         replay(&mut session, expected);
@@ -481,12 +486,7 @@ fn triples_unlock_real_stalls_then_return_to_simpler_steps() {
     ] {
         let mut session = Session::new(puzzle.parse().unwrap());
         let filled = session.board().filled_count();
-        session.set_techniques(Techniques {
-            naked_triple: false,
-            hidden_triple: false,
-            x_wing: false,
-            ..Techniques::default()
-        });
+        session.set_techniques(before(Technique::NakedTriple));
         stuck(&session);
         session.set_techniques(Techniques::default());
         replay(&mut session, expected);
@@ -672,10 +672,7 @@ fn x_wings_unlock_real_stalls_and_leave_the_new_single_for_the_next_step() {
         ),
     ] {
         let mut session = Session::new(puzzle.parse().unwrap());
-        session.set_techniques(Techniques {
-            x_wing: false,
-            ..Techniques::default()
-        });
+        session.set_techniques(before(Technique::XWing));
         stuck(&session);
         session.set_techniques(Techniques::default());
         let expected = Step::XWing {
@@ -694,7 +691,12 @@ fn x_wings_unlock_real_stalls_and_leave_the_new_single_for_the_next_step() {
         );
         assert_eq!(next.support().exclusions, [(targets[1], digit(number), 1)]);
         session.apply(&next).unwrap();
+        session.set_techniques(before(Technique::XYWing));
         stuck(&session);
+        if puzzle == X_WING_ROWS {
+            session.set_techniques(Techniques::default());
+            assert_eq!(preview(&session).step().kind(), Technique::XYWing);
+        }
     }
 }
 
@@ -829,10 +831,256 @@ fn x_wing_rechecks_the_line_pairs_and_every_target() {
 }
 
 #[test]
+fn xy_wing_breaks_a_stall_without_placing_the_resulting_single() {
+    let mut session = Session::new(fixtures::XY_WING.parse().unwrap());
+    session.set_techniques(before(Technique::XYWing));
+    stuck(&session);
+    session.set_techniques(Techniques::default());
+    let expected = Step::XYWing {
+        pivot: cell(4, 4),
+        wings: [cell(7, 4), cell(5, 5)],
+        digits: [7, 8, 5].map(digit),
+        targets: vec![cell(5, 4), cell(7, 5)],
+    };
+    assert!(!preview(&session).support().blockers.is_empty());
+    replay(&mut session, expected);
+    let next = preview(&session);
+    assert_eq!(next.step().kind(), Technique::NakedSingle);
+    assert_eq!(next.step().action(), "在 R7C5 填入 3");
+    assert_eq!(next.support().exclusions, [(cell(7, 5), digit(5), 1)]);
+}
+
+fn bivalue_board(pairs: [(Cell, [Digit; 2]); 3]) -> Board {
+    let removals: Vec<_> = pairs
+        .into_iter()
+        .flat_map(|(cell, keep)| {
+            Digit::all()
+                .filter(move |d| !keep.contains(d))
+                .map(move |d| (cell, d))
+        })
+        .collect();
+    exclude(&removals)
+}
+
+#[test]
+fn xy_wing_checks_both_lines_of_sight_and_every_common_peer() {
+    for (transpose, digits) in [(false, [1, 2, 3]), (true, [4, 9, 6])] {
+        let at = |r, c| if transpose { cell(c, r) } else { cell(r, c) };
+        let [pivot, a, b] = [at(2, 2), at(2, 7), at(3, 3)];
+        let [x, y, z] = digits.map(digit);
+        let board = bivalue_board([(pivot, [x, y]), (a, [x, z]), (b, [y, z])]);
+        let mut targets = vec![at(2, 1), at(2, 3), at(3, 7), at(3, 8), at(3, 9)];
+        targets.sort_unstable();
+        let step = |targets| Step::XYWing {
+            pivot,
+            wings: [a, b],
+            digits: [x, y, z],
+            targets,
+        };
+        let mut session = only(board.clone(), Technique::XYWing);
+        assert_eq!(preview(&session).support().exclusions.len(), 21);
+        replay(&mut session, step(targets.clone()));
+        stuck(&session);
+        assert_eq!(step(vec![]).verify(session.board()), Err(InvalidEffects));
+        for wrong in [vec![], targets[1..].to_vec(), vec![at(2, 6)], vec![a, b]] {
+            assert_eq!(step(wrong).verify(&board), Err(InvalidEffects));
+        }
+    }
+}
+
+#[test]
+fn xy_wing_requires_three_exact_pairs_and_a_visible_pivot() {
+    let [p, a, b] = [cell(2, 2), cell(2, 7), cell(5, 2)];
+    let [x, y, z, extra] = [1, 2, 3, 4].map(digit);
+    let claimed = |a| Step::XYWing {
+        pivot: p,
+        wings: [a, b],
+        digits: [x, y, z],
+        targets: vec![cell(5, 7)],
+    };
+    let valid = bivalue_board([(p, [x, y]), (a, [x, z]), (b, [y, z])]);
+    claimed(a).verify(&valid).unwrap();
+    for c in [p, a, b] {
+        let mut removals = Vec::new();
+        for witness in [p, a, b] {
+            for d in Digit::all() {
+                if !valid.candidates(witness).contains(d) && (witness, d) != (c, extra) {
+                    removals.push((witness, d));
+                }
+            }
+        }
+        let broken = exclude(&removals);
+        assert_eq!(claimed(a).verify(&broken), Err(InvalidEvidence));
+        stuck(&only(broken, Technique::XYWing));
+    }
+    for (wing, pair) in [(cell(8, 7), [x, z]), (a, [x, extra]), (a, [y, z])] {
+        let broken = bivalue_board([(p, [x, y]), (wing, pair), (b, [y, z])]);
+        assert_eq!(claimed(wing).verify(&broken), Err(InvalidEvidence));
+        stuck(&only(broken, Technique::XYWing));
+    }
+}
+
+#[test]
+fn color_trap_enables_an_xy_wing_and_color_wrap_eliminates_the_entire_side() {
+    let trap = Step::SimpleColoring {
+        digit: digit(5),
+        colors: [
+            vec![cell(4, 2), cell(7, 4), cell(9, 3)],
+            vec![cell(4, 5), cell(5, 3), cell(7, 2)],
+        ],
+        links: [(Block, 4), (Row, 4), (Column, 2), (Column, 3), (Row, 7)]
+            .map(|(kind, n)| Unit::new(kind, n - 1).unwrap())
+            .to_vec(),
+        targets: vec![cell(5, 4), cell(9, 5)],
+    };
+    let wrap = Step::SimpleColoring {
+        digit: digit(2),
+        colors: [
+            vec![cell(1, 9), cell(4, 8)],
+            vec![cell(1, 5), cell(3, 8), cell(4, 5)],
+        ],
+        links: [(Block, 3), (Row, 1), (Column, 8), (Row, 4)]
+            .map(|(kind, n)| Unit::new(kind, n - 1).unwrap())
+            .to_vec(),
+        targets: vec![cell(1, 5), cell(3, 8), cell(4, 5)],
+    };
+    for (puzzle, expected) in [(fixtures::COLOR_TRAP, trap), (fixtures::COLOR_WRAP, wrap)] {
+        let mut session = Session::new(puzzle.parse().unwrap());
+        session.set_techniques(before(Technique::SimpleColoring));
+        stuck(&session);
+        session.set_techniques(Techniques::default());
+        replay(&mut session, expected);
+        let next = preview(&session);
+        if puzzle == fixtures::COLOR_TRAP {
+            assert_eq!(
+                next.step(),
+                &Step::XYWing {
+                    pivot: cell(9, 5),
+                    wings: [cell(9, 3), cell(7, 4)],
+                    digits: [6, 8, 5].map(digit),
+                    targets: vec![cell(7, 2), cell(9, 4)],
+                }
+            );
+            assert_eq!(next.support().exclusions, [(cell(9, 5), digit(5), 1)]);
+            assert_eq!(
+                next.step().verify(session.snapshot(0).unwrap()),
+                Err(InvalidEvidence)
+            );
+        } else {
+            assert_eq!(next.step().kind(), Technique::NakedSingle);
+            assert_eq!(next.step().action(), "在 R3C8 填入 6");
+        }
+    }
+}
+
+// Only the listed units are restricted. Other cells still have all nine digits.
+fn restrict_units(units: &[Unit], keep: &[Cell], d: Digit) -> Vec<(Cell, Digit)> {
+    Cell::all()
+        .filter(|c| !keep.contains(c) && c.units().iter().any(|u| units.contains(u)))
+        .map(|c| (c, d))
+        .collect()
+}
+
+#[test]
+fn color_trap_requires_connected_strong_links_and_two_visible_colors() {
+    let d = digit(7);
+    let [a, b, c, e, target] = [cell(1, 1), cell(2, 2), cell(1, 5), cell(5, 2), cell(5, 5)];
+    let links = vec![
+        Unit::new(Block, 0).unwrap(),
+        Unit::new(Row, 0).unwrap(),
+        Unit::new(Column, 1).unwrap(),
+    ];
+    let cut = restrict_units(&links, &[a, b, c, e], d);
+    let board = exclude(&cut);
+    let colors = [vec![a, e], vec![c, b]];
+    let step = |colors, links, targets| Step::SimpleColoring {
+        digit: d,
+        colors,
+        links,
+        targets,
+    };
+    let expected = step(colors.clone(), links.clone(), vec![target]);
+    let mut session = only(board.clone(), Technique::SimpleColoring);
+    assert_eq!(
+        preview(&session).support().exclusions,
+        cut.iter().map(|&(c, d)| (c, d, 1)).collect::<Vec<_>>()
+    );
+    replay(&mut session, expected.clone());
+    stuck(&session);
+    assert_eq!(
+        step(colors.clone(), links.clone(), vec![]).verify(session.board()),
+        Err(InvalidEffects)
+    );
+    // A third position breaks one link. In particular, breaking the block
+    // leaves two separate pairs which cannot be colored together.
+    for extra in [cell(3, 3), cell(1, 8), cell(8, 2)] {
+        let broken = exclude(&restrict_units(&links, &[a, b, c, e, extra], d));
+        assert_eq!(expected.verify(&broken), Err(InvalidEvidence));
+        stuck(&only(broken, Technique::SimpleColoring));
+    }
+    for forged in [
+        step([vec![a, b], vec![c, e]], links.clone(), vec![target]),
+        step([vec![a], vec![c, b]], links[..2].to_vec(), vec![target]),
+        step(colors.clone(), links[1..].to_vec(), vec![target]),
+        step(
+            colors.clone(),
+            vec![links[0], links[0], links[2]],
+            vec![target],
+        ),
+    ] {
+        assert_eq!(forged.verify(&board), Err(InvalidEvidence));
+    }
+    for wrong in [
+        vec![],
+        vec![target, target],
+        vec![target, cell(5, 6)],
+        vec![c],
+    ] {
+        assert_eq!(
+            step(colors.clone(), links.clone(), wrong).verify(&board),
+            Err(InvalidEffects)
+        );
+    }
+}
+
+#[test]
+fn color_wrap_is_not_a_trap_and_odd_cycles_cannot_prove_an_elimination() {
+    let links = vec![Unit::new(Row, 0).unwrap(), Unit::new(Column, 1).unwrap()];
+    let [a, b, c] = [cell(1, 1), cell(1, 2), cell(2, 2)];
+    let d = digit(8);
+    let board = exclude(&restrict_units(&links, &[a, b, c], d));
+    let wrap = |targets| Step::SimpleColoring {
+        digit: d,
+        colors: [vec![a, c], vec![b]],
+        links: links.clone(),
+        targets,
+    };
+    let mut session = only(board.clone(), Technique::SimpleColoring);
+    replay(&mut session, wrap(vec![a, c]));
+    for wrong in [vec![a], vec![b], vec![a, c, cell(2, 3)], vec![c, a]] {
+        assert_eq!(wrap(wrong).verify(&board), Err(InvalidEffects));
+    }
+    let cycle = [(Row, 1), (Column, 5), (Row, 4), (Column, 2), (Block, 1)]
+        .map(|(kind, n)| Unit::new(kind, n - 1).unwrap());
+    let cells = [a, cell(1, 5), cell(4, 5), cell(4, 2), c];
+    let odd = exclude(&restrict_units(&cycle, &cells, d));
+    let forged = Step::SimpleColoring {
+        digit: d,
+        colors: [vec![a, c, cell(4, 5)], vec![cell(1, 5), cell(4, 2)]],
+        links: cycle[..4].to_vec(),
+        targets: vec![a, c, cell(4, 5)],
+    };
+    assert_eq!(forged.verify(&odd), Err(InvalidEvidence));
+    stuck(&only(odd, Technique::SimpleColoring));
+}
+
+#[test]
 fn a_whole_puzzle_can_be_replayed_and_solved_again_in_the_same_order() {
     for puzzle in [
         "530070000600195000098000060800060003400803001700020006060000280000419005000080079",
         fixtures::X_WING_REPLAY,
+        fixtures::XY_WING,
+        fixtures::COLOR_TRAP,
     ] {
         check_complete_replay(puzzle);
     }

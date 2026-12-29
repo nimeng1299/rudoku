@@ -317,6 +317,8 @@ fn technique_changes_navigation_and_restart_discard_old_previews() {
         "显性三数组",
         "隐性三数组",
         "X-Wing",
+        "XY-Wing",
+        "简单着色",
     ] {
         h.click(Role::Switch, name);
     }
@@ -424,7 +426,7 @@ fn scroll_back_to_the_first_of_many_steps_then_return_to_completion() {
 #[test]
 fn enabled_techniques_control_preview_stops_and_completion_counts() {
     let mut h = window(1040, 800, 1.0);
-    let all = "最后一格、唯一候选、唯一位置、宫内锁定、行列指向宫、显性数对、隐性数对、显性三数组、隐性三数组、X-Wing";
+    let all = "最后一格、唯一候选、唯一位置、宫内锁定、行列指向宫、显性数对、隐性数对、显性三数组、隐性三数组、X-Wing、XY-Wing、简单着色";
     paste(&mut h, &".".repeat(81));
     click(&mut h, "提示");
     assert!(has_text(&h, &format!("已检查的技巧为{all}")));
@@ -528,6 +530,30 @@ fn elimination_steps_show_exact_changes_and_replay_the_selected_target() {
             "R2C8，候选 1、4、8",
             "R2C8，候选 4、8",
         ),
+        (
+            fixtures::XY_WING,
+            "XY-Wing",
+            "R7C4 只剩 {5、7}，与 R4C4 同在第 4 列。R5C5 只剩 {5、8}，与 R4C4 同在第 5 宫。",
+            "R5C4 从 {4、5、8} 变为 {4、8}，R7C5 从 {3、5} 变为 {3}",
+            "R5C4，候选 4、5、8",
+            "R5C4，候选 4、8",
+        ),
+        (
+            fixtures::COLOR_TRAP,
+            "简单着色",
+            "第 4 宫只有 R4C2、R5C3。第 4 行只有 R4C2、R4C5。",
+            "R5C4 从 {3、5、8} 变为 {3、8}，R9C5 从 {5、6、8} 变为 {6、8}",
+            "R5C4，候选 3、5、8",
+            "R5C4，候选 3、8",
+        ),
+        (
+            fixtures::COLOR_WRAP,
+            "简单着色",
+            "方框组的 R1C5 和 R4C5 同在第 5 列",
+            "R3C8 从 {2、6} 变为 {6}",
+            "R1C5，候选 2、6、7",
+            "R1C5，候选 6、7",
+        ),
     ] {
         paste(&mut h, puzzle);
         click(&mut h, "提示");
@@ -551,24 +577,37 @@ fn elimination_steps_show_exact_changes_and_replay_the_selected_target() {
 }
 
 fn candidate_marked(h: &Harness<Rudoku>, c: Cell, digit: usize, deletion: bool) -> bool {
+    candidate_has_color(h, c, digit, |r, g, b| {
+        if deletion {
+            r.saturating_sub(g) > 80
+        } else {
+            g.saturating_sub(r) > 60 && g > b
+        }
+    })
+}
+
+fn candidate_has_color(
+    h: &Harness<Rudoku>,
+    c: Cell,
+    digit: usize,
+    matches: impl Fn(u8, u8, u8) -> bool,
+) -> bool {
     let board = h.get(Role::Image, "数独棋盘").rect();
     let pitch = (board.w - 44.0) / 9.0;
     let size = pitch / 3.0;
     let image = h.snapshot();
     let x = (board.x + 22.0 + c.col() as f32 * pitch + ((digit - 1) % 3) as f32 * size) as usize;
     let y = (board.y + 22.0 + c.row() as f32 * pitch + ((digit - 1) / 3) as f32 * size) as usize;
-    (3..size as usize - 3).any(|dy| {
+    // Sample the glyph, excluding selection borders and the inset frame
+    // around the XY-Wing pivot in the direction layer.
+    let inset = 6;
+    (inset..size as usize - inset).any(|dy| {
         let start = (y + dy) * image.width as usize + x;
-        // Ignore the blue selection border that moves after applying the step.
-        image.pixels[start + 3..start + size as usize - 3]
+        image.pixels[start + inset..start + size as usize - inset]
             .iter()
             .any(|&pixel| {
                 let [_, r, g, b] = pixel.to_be_bytes();
-                if deletion {
-                    r.saturating_sub(g) > 80
-                } else {
-                    g.saturating_sub(r) > 60 && g > b
-                }
+                matches(r, g, b)
             })
     })
 }
@@ -696,9 +735,115 @@ fn enabling_x_wing_after_a_stall_completes_a_puzzle_and_counts_both_directions()
 }
 
 #[test]
+fn xy_wing_shows_both_sight_lines_and_strikes_only_in_the_conclusion() {
+    let mut h = window(1120, 900, 1.0);
+    paste(&mut h, fixtures::XY_WING);
+    h.click(Role::Switch, "显示候选");
+    click(&mut h, "提示");
+    let pivot = cell(3, 3);
+    assert!(has_text(&h, "看看 R4C4 的两个候选"));
+    assert!(!candidate_marked(&h, pivot, 7, false));
+    click(&mut h, "展开证据");
+    assert!(has_text(&h, "两翼至少有一格是 5"));
+    let sight = "R7C5 与 R7C4 同在第 7 行，与 R5C5 同在第 5 列";
+    assert!(!has_text(&h, sight));
+    for (witness, digits) in [(pivot, [7, 8]), (cell(6, 3), [5, 7]), (cell(4, 4), [5, 8])] {
+        for d in digits {
+            assert!(candidate_marked(&h, witness, d, false));
+        }
+    }
+    assert!(!candidate_marked(&h, cell(6, 4), 5, true));
+    click(&mut h, "显示结论");
+    assert!(has_text(&h, sight));
+    for target in [cell(4, 3), cell(6, 4)] {
+        assert!(candidate_marked(&h, target, 5, true));
+    }
+    click(&mut h, "取消");
+    assert!(h.app.session.history().is_empty());
+    assert!(!candidate_marked(&h, pivot, 7, false));
+}
+
+#[test]
+fn coloring_keeps_both_groups_visible_through_wrap_and_trap_previews() {
+    let mut h = window(1120, 1000, 1.0);
+    h.click(Role::Switch, "显示候选");
+    for (puzzle, reason, digit, circle, square, target) in [
+        (
+            fixtures::COLOR_WRAP,
+            "同色冲突",
+            2,
+            cell(0, 8),
+            cell(0, 4),
+            cell(0, 4),
+        ),
+        (
+            fixtures::COLOR_TRAP,
+            "异色夹击",
+            5,
+            cell(3, 1),
+            cell(3, 4),
+            cell(4, 3),
+        ),
+    ] {
+        let purple = |r: u8, g: u8, b: u8| b.saturating_sub(g) > 80 && r > g;
+        paste(&mut h, puzzle);
+        click(&mut h, "提示");
+        assert!(!has_text(&h, reason));
+        assert!(!candidate_has_color(&h, square, digit, purple));
+        click(&mut h, "展开证据");
+        assert!(has_text(&h, reason));
+        assert!(candidate_marked(&h, circle, digit, false));
+        assert!(candidate_has_color(&h, square, digit, purple));
+        assert!(!candidate_marked(&h, target, digit, true));
+        click(&mut h, "显示结论");
+        assert!(candidate_marked(&h, target, digit, true));
+        assert!(!candidate_marked(&h, circle, digit, true));
+        if puzzle == fixtures::COLOR_TRAP {
+            assert!(has_text(
+                &h,
+                "R5C4 与 R7C4 同在第 4 列，与 R4C5 同在第 5 宫"
+            ));
+        }
+        click(&mut h, "应用本步");
+        click(&mut h, "候选来源");
+        click(&mut h, &format!("第 1 步删除了候选 {digit}"));
+        assert!(has_text(&h, reason));
+        assert!(candidate_marked(&h, target, digit, true));
+        click(&mut h, "查看执行后");
+        assert!(!candidate_marked(&h, target, digit, true));
+        assert!(!candidate_has_color(&h, square, digit, purple));
+        click(&mut h, "返回当前");
+    }
+}
+
+#[test]
+fn enabling_coloring_breaks_a_stall_and_preserves_the_source_for_xy_wing() {
+    let mut h = window(1120, 1000, 1.0);
+    paste(&mut h, fixtures::COLOR_TRAP);
+    click(&mut h, "技巧设置");
+    h.click(Role::Switch, "简单着色");
+    click(&mut h, "完成");
+    click(&mut h, "提示");
+    assert!(matches!(h.app.view, View::Stuck));
+    click(&mut h, "技巧设置");
+    h.click(Role::Switch, "简单着色");
+    click(&mut h, "完成");
+    apply(&mut h);
+    preview(&mut h);
+    assert!(has_text(&h, "第 1 步已删除 R9C5 的候选 5"));
+    assert!(has_text(&h, "删除 R7C2、R9C4 的候选 5"));
+    click(&mut h, "应用本步");
+    for _ in 0..17 {
+        apply(&mut h);
+    }
+    assert!(matches!(h.app.view, View::Complete));
+    assert!(has_text(&h, "XY-Wing 1 步、简单着色 1 步"));
+}
+
+#[test]
 fn enabled_techniques_fit_the_status_bar_at_compact_and_full_widths() {
     let mut h = window(1040, 800, 1.0);
-    for width in [640, 959, 960, 1040, 1120, 1280] {
+    for width in [640, 959, 960, 1040, 1119, 1120, 1280] {
         h.resize(width, 800);
         let labels = h.all(Role::Label);
         let status = labels

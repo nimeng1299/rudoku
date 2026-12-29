@@ -107,6 +107,37 @@ impl Step {
                 digit,
                 targets,
             } => verify_x_wing(board, *bases, *covers, *digit, targets)?,
+            Self::XYWing {
+                pivot,
+                wings: [a, b],
+                digits: [x, y, z],
+                targets,
+            } => {
+                if x >= y
+                    || x == z
+                    || y == z
+                    || !pivot.sees(*a)
+                    || !pivot.sees(*b)
+                    || board.candidates(*pivot) != [*x, *y].into_iter().collect()
+                    || board.candidates(*a) != [*x, *z].into_iter().collect()
+                    || board.candidates(*b) != [*y, *z].into_iter().collect()
+                {
+                    return Err(InvalidEvidence);
+                }
+                let affected = Cell::all()
+                    .filter(|&c| c.sees(*a) && c.sees(*b) && board.candidates(c).contains(*z));
+                if targets.is_empty() || !affected.eq(targets.iter().copied()) {
+                    return Err(InvalidEffects);
+                }
+            }
+            Self::SimpleColoring {
+                digit,
+                colors,
+                links,
+                targets,
+            } => {
+                verify_coloring(board, *digit, colors, links, targets)?;
+            }
         }
         if let Some((cell, digit, peers)) = self.placement() {
             if board.value(cell) != Value::Empty || !board.candidates(cell).contains(digit) {
@@ -120,6 +151,80 @@ impl Step {
         }
         Ok(())
     }
+}
+
+fn verify_coloring(
+    board: &Board,
+    digit: Digit,
+    colors: &[Vec<Cell>; 2],
+    links: &[Unit],
+    targets: &[Cell],
+) -> Result<(), StepError> {
+    // Rebuild the component from the cited units alone. Each additional
+    // pair must extend the proof, never start a separate component.
+    let pair = |unit| {
+        let mut cells = positions(board, unit, digit);
+        let ends = (cells.next()?, cells.next()?);
+        cells.next().is_none().then_some(ends)
+    };
+    let mut marks = [None; 81];
+    for (i, &unit) in links.iter().enumerate() {
+        let (a, b) = pair(unit).ok_or(InvalidEvidence)?;
+        match (marks[a.index()], marks[b.index()]) {
+            (None, None) if i == 0 => {
+                marks[a.index()] = Some(0);
+                marks[b.index()] = Some(1);
+            }
+            (Some(side), None) => marks[b.index()] = Some(1 - side),
+            (None, Some(side)) => marks[a.index()] = Some(1 - side),
+            _ => return Err(InvalidEvidence),
+        }
+    }
+    for (side, cells) in colors.iter().enumerate() {
+        let actual = Cell::all().filter(|c| marks[c.index()] == Some(side));
+        if cells.is_empty() || !actual.eq(cells.iter().copied()) {
+            return Err(InvalidEvidence);
+        }
+    }
+    // Check all other units for missing branches, odd cycles and same-color conflicts.
+    let mut conflict = [false; 2];
+    for unit in Unit::all() {
+        if let Some((a, b)) = pair(unit) {
+            match (marks[a.index()], marks[b.index()]) {
+                (None, None) | (Some(0), Some(1)) | (Some(1), Some(0)) => {}
+                _ => return Err(InvalidEvidence),
+            }
+        }
+        let mut seen = [false; 2];
+        for cell in unit.cells() {
+            if let Some(side) = marks[cell.index()] {
+                conflict[side] |= seen[side];
+                seen[side] = true;
+            }
+        }
+    }
+    if conflict == [true, true] {
+        return Err(InvalidEvidence);
+    }
+    let affected = Cell::all().filter(|&cell| {
+        if let Some(side) = marks[cell.index()] {
+            return conflict[side];
+        }
+        if conflict != [false, false] || !board.candidates(cell).contains(digit) {
+            return false;
+        }
+        let mut visible = [false; 2];
+        for peer in cell.peers() {
+            if let Some(side) = marks[peer.index()] {
+                visible[side] = true;
+            }
+        }
+        visible == [true, true]
+    });
+    if targets.is_empty() || !affected.eq(targets.iter().copied()) {
+        return Err(InvalidEffects);
+    }
+    Ok(())
 }
 
 fn verify_x_wing(

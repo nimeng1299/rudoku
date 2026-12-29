@@ -71,6 +71,41 @@ impl Explanation<'_> {
                     write!(text, "{base}的 {digit} 只能放在 {}。", list(cells)).unwrap();
                 }
             }
+            Step::XYWing { pivot, wings, .. } => {
+                for &wing in wings {
+                    let digits = self.before.candidates(wing);
+                    let unit = pivot.shared_unit(wing).expect("verified XY-Wing");
+                    write!(
+                        text,
+                        "{wing} 只剩 {{{}}}，与 {pivot} 同在{unit}。",
+                        list(digits.iter())
+                    )
+                    .unwrap();
+                }
+            }
+            Step::SimpleColoring {
+                digit,
+                colors,
+                links,
+                ..
+            } => {
+                write!(text, "以下单元各有两格能放 {digit}。").unwrap();
+                for &unit in links {
+                    write!(
+                        text,
+                        "{unit}只有 {}。",
+                        list(self.before.positions(unit, *digit))
+                    )
+                    .unwrap();
+                }
+                write!(
+                    text,
+                    "圆圈组为 {}，方框组为 {}。",
+                    list(&colors[0]),
+                    list(&colors[1])
+                )
+                .unwrap();
+            }
             Step::HiddenSingle { .. }
             | Step::Claiming { .. }
             | Step::NakedPair { .. }
@@ -103,6 +138,30 @@ impl Explanation<'_> {
             );
         }
         let removals = self.step.eliminations();
+        let mut visibility = String::new();
+        for &(target, _) in &removals {
+            let [a, b] = match self.step {
+                Step::XYWing { wings, .. } => *wings,
+                Step::SimpleColoring { colors, .. }
+                    if !colors.iter().any(|side| side.contains(&target)) =>
+                {
+                    colors.each_ref().map(|side| {
+                        *side
+                            .iter()
+                            .find(|&&c| target.sees(c))
+                            .expect("verified color trap")
+                    })
+                }
+                _ => continue,
+            };
+            write!(
+                visibility,
+                "{target} 与 {a} 同在{}，与 {b} 同在{}。",
+                target.shared_unit(a).expect("verified visibility"),
+                target.shared_unit(b).expect("verified visibility")
+            )
+            .unwrap();
+        }
         let changes = removals.chunk_by(|a, b| a.0 == b.0).map(|group| {
             let cell = group[0].0;
             let digits = self.before.candidates(cell);
@@ -113,7 +172,10 @@ impl Explanation<'_> {
                 list(remaining)
             )
         });
-        format!("{}。本步不填数。", changes.collect::<Vec<_>>().join("，"))
+        format!(
+            "{visibility}{}。本步不填数。",
+            changes.collect::<Vec<_>>().join("，")
+        )
     }
 
     fn show(self, ui: &mut Ui<'_>) {

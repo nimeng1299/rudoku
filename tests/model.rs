@@ -50,6 +50,10 @@ fn geometry_is_consistent_for_every_cell_and_unit() {
             let shared = c != other && units.iter().any(|u| u.cells().contains(&other));
             assert_eq!(peers.contains(&other), shared);
             assert_eq!(other.sees(c), shared);
+            let witness = units
+                .iter()
+                .find(|u| c != other && u.cells().contains(&other));
+            assert_eq!(other.shared_unit(c), witness.copied());
         }
     }
 }

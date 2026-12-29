@@ -2,6 +2,8 @@
 
 use crate::{Board, Candidates, Cell, Digit, Step, Unit, UnitKind};
 
+mod coloring;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Technique {
     FullHouse,
@@ -14,6 +16,8 @@ pub enum Technique {
     NakedTriple,
     HiddenTriple,
     XWing,
+    XYWing,
+    SimpleColoring,
 }
 
 impl Technique {
@@ -29,6 +33,8 @@ impl Technique {
             Self::NakedTriple => "显性三数组",
             Self::HiddenTriple => "隐性三数组",
             Self::XWing => "X-Wing",
+            Self::XYWing => "XY-Wing",
+            Self::SimpleColoring => "简单着色",
         }
     }
 }
@@ -45,6 +51,8 @@ pub struct Techniques {
     pub naked_triple: bool,
     pub hidden_triple: bool,
     pub x_wing: bool,
+    pub xy_wing: bool,
+    pub simple_coloring: bool,
 }
 
 impl Default for Techniques {
@@ -60,6 +68,8 @@ impl Default for Techniques {
             naked_triple: true,
             hidden_triple: true,
             x_wing: true,
+            xy_wing: true,
+            simple_coloring: true,
         }
     }
 }
@@ -76,10 +86,12 @@ impl Techniques {
         naked_triple: false,
         hidden_triple: false,
         x_wing: false,
+        xy_wing: false,
+        simple_coloring: false,
     };
 
     /// One order for the settings dialog, search and reporting.
-    pub fn options(&mut self) -> [(Technique, &mut bool); 10] {
+    pub fn options(&mut self) -> [(Technique, &mut bool); 12] {
         [
             (Technique::FullHouse, &mut self.full_house),
             (Technique::NakedSingle, &mut self.naked_single),
@@ -91,6 +103,8 @@ impl Techniques {
             (Technique::NakedTriple, &mut self.naked_triple),
             (Technique::HiddenTriple, &mut self.hidden_triple),
             (Technique::XWing, &mut self.x_wing),
+            (Technique::XYWing, &mut self.xy_wing),
+            (Technique::SimpleColoring, &mut self.simple_coloring),
         ]
     }
 
@@ -112,6 +126,8 @@ impl Techniques {
             | Technique::NakedTriple
             | Technique::HiddenTriple => subset(board, kind),
             Technique::XWing => x_wing(board),
+            Technique::XYWing => xy_wing(board),
+            Technique::SimpleColoring => coloring::find(board),
         })
     }
 }
@@ -408,4 +424,46 @@ fn x_wing(board: &Board) -> Option<Step> {
         }
     }
     None
+}
+
+fn xy_wing(board: &Board) -> Option<Step> {
+    let pairs: Vec<_> = Cell::all()
+        .filter(|&c| board.candidates(c).len() == 2)
+        .collect();
+    let mut best = None;
+    for &pivot in &pairs {
+        let mut digits = board.candidates(pivot).iter();
+        let (x, y) = (digits.next()?, digits.next()?);
+        // Once the XZ wing is known, the other wing must be exactly YZ.
+        let wings = pairs.iter().copied().filter(|&c| pivot.sees(c));
+        for a in wings.clone() {
+            let set = board.candidates(a);
+            if !set.contains(x) || set.contains(y) {
+                continue;
+            }
+            let z = set.iter().find(|&d| d != x)?;
+            let yz = [y, z].into_iter().collect();
+            for b in wings.clone().filter(|&c| board.candidates(c) == yz) {
+                let targets: Vec<_> = a
+                    .peers()
+                    .filter(|&c| b.sees(c) && board.candidates(c).contains(z))
+                    .collect();
+                if let Some(&first) = targets.first() {
+                    let key = (z, first, pivot, a, b);
+                    if best.as_ref().is_none_or(|(old, _)| key < *old) {
+                        best = Some((
+                            key,
+                            Step::XYWing {
+                                pivot,
+                                wings: [a, b],
+                                digits: [x, y, z],
+                                targets,
+                            },
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    best.map(|(_, step)| step)
 }

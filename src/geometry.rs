@@ -42,10 +42,22 @@ impl Cell {
     }
 
     pub fn sees(self, other: Self) -> bool {
-        self != other
-            && (self.row() == other.row()
-                || self.col() == other.col()
-                || self.block() == other.block())
+        self.shared_unit(other).is_some()
+    }
+
+    /// One reason for visibility, preferring a shared line to a shared block.
+    pub fn shared_unit(self, other: Self) -> Option<Unit> {
+        if self == other {
+            None
+        } else if self.row() == other.row() {
+            Some(Unit(UnitKind::Row, self.row()))
+        } else if self.col() == other.col() {
+            Some(Unit(UnitKind::Column, self.col()))
+        } else if self.block() == other.block() {
+            Some(Unit(UnitKind::Block, self.block()))
+        } else {
+            None
+        }
     }
 
     /// Each visible cell occurs once, even when it shares two units.

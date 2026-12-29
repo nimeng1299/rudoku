@@ -5,6 +5,7 @@ use crate::{BLUE, GREEN, INK, MUTED, PALE_BLUE, RED, WHITE};
 use rudoku::{Board, Candidates, Cell, Contradiction, Digit, InputError, Step, Value};
 
 const AXIS: f32 = 22.0;
+const PURPLE: Color = Color::hex(0x7535ac);
 const DIGITS: [&str; 9] = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
 
 #[derive(Default)]
@@ -57,7 +58,8 @@ enum Mark {
     Focus,
     Blocker,
     Notes {
-        circled: Candidates,
+        highlighted: Candidates,
+        square: bool,
         removed: Candidates,
     },
     Place(Digit),
@@ -69,17 +71,22 @@ impl Explanation<'_> {
     fn mark(self, cell: Cell) -> Mark {
         if self.layer == Layer::Direction {
             return match self.step {
-                Step::NakedSingle { cell: target, .. } if *target == cell => Mark::Focus,
+                Step::NakedSingle { cell: target, .. } | Step::XYWing { pivot: target, .. }
+                    if *target == cell =>
+                {
+                    Mark::Focus
+                }
                 _ => Mark::None,
             };
         }
         let conclusion = self.layer == Layer::Conclusion;
-        let mut circled = Candidates::EMPTY;
+        let mut highlighted = Candidates::EMPTY;
+        let mut square = false;
         let mut removed = Candidates::EMPTY;
         // Hidden groups can have both witnesses and removals in one cell.
         let mut mark_group = |cells: &[Cell], digits: &[Digit], targets: &[(Cell, Digit)]| {
             if cells.contains(&cell) {
-                circled = self
+                highlighted = self
                     .before
                     .candidates(cell)
                     .intersection(digits.iter().copied().collect());
@@ -100,7 +107,34 @@ impl Explanation<'_> {
                 if self.before.candidates(cell).contains(*digit)
                     && self.step.focus_units().iter().any(|u| units.contains(u))
                 {
-                    circled = [*digit].into_iter().collect();
+                    highlighted = [*digit].into_iter().collect();
+                }
+                if conclusion && targets.contains(&cell) {
+                    removed = [*digit].into_iter().collect();
+                }
+            }
+            Step::XYWing {
+                pivot,
+                wings,
+                digits: [_, _, z],
+                targets,
+            } => {
+                if cell == *pivot || wings.contains(&cell) {
+                    highlighted = self.before.candidates(cell);
+                }
+                if conclusion && targets.contains(&cell) {
+                    removed = [*z].into_iter().collect();
+                }
+            }
+            Step::SimpleColoring {
+                digit,
+                colors,
+                targets,
+                ..
+            } => {
+                square = colors[1].contains(&cell);
+                if square || colors[0].contains(&cell) {
+                    highlighted = [*digit].into_iter().collect();
                 }
                 if conclusion && targets.contains(&cell) {
                     removed = [*digit].into_iter().collect();
@@ -131,7 +165,7 @@ impl Explanation<'_> {
                             Mark::Place(*digit)
                         };
                     }
-                    circled = [*digit].into_iter().collect();
+                    highlighted = [*digit].into_iter().collect();
                 }
                 if conclusion && peers.contains(&cell) {
                     removed = [*digit].into_iter().collect();
@@ -169,8 +203,12 @@ impl Explanation<'_> {
                 Mark::Changed
             };
         }
-        if !circled.is_empty() || !removed.is_empty() {
-            Mark::Notes { circled, removed }
+        if !highlighted.is_empty() || !removed.is_empty() {
+            Mark::Notes {
+                highlighted,
+                square,
+                removed,
+            }
         } else if self.support.blockers.contains(&cell) {
             Mark::Blocker
         } else {
@@ -331,13 +369,16 @@ impl Grid {
             );
         }
 
+        // Connectors go above backgrounds but below the digits and strikes.
+        let mut marks = [Mark::None; 81];
         for cell in Cell::all() {
             let (x, y) = (axis(cell.col()), axis(cell.row()));
-            let center = (x + pitch / 2.0, y + pitch / 2.0);
             let mark = content.mark(cell);
+            marks[cell.index()] = mark;
             let bg = match mark {
                 Mark::Conflict => Color::hex(0xffedf0),
-                Mark::Notes { circled, .. } if circled.is_empty() => Color::hex(0xffedf0),
+                Mark::Notes { highlighted, .. } if highlighted.is_empty() => Color::hex(0xffedf0),
+                Mark::Notes { square: true, .. } => Color::hex(0xf4ebff),
                 Mark::Focus
                 | Mark::Blocker
                 | Mark::Notes { .. }
@@ -358,7 +399,20 @@ impl Grid {
                 Mark::Conflict => outline(p, x + 4.0, y + 4.0, pitch - 8.0, 1.8, RED),
                 _ => {}
             }
-            let font = Font::ui(pitch * 0.54);
+        }
+        if let Content::Puzzle {
+            explanation: Some(exp),
+            ..
+        } = content
+            && !exp.after
+            && exp.layer != Layer::Direction
+        {
+            self.draw_links(p, exp);
+        }
+        let font = Font::ui(pitch * 0.54);
+        for cell in Cell::all() {
+            let (x, y) = (axis(cell.col()), axis(cell.row()));
+            let center = (x + pitch / 2.0, y + pitch / 2.0);
             match content.value(cell) {
                 Value::Given(d) => centered(p, font.bold(), center, DIGITS[d.index()], INK),
                 Value::Placed { digit, .. } => {
@@ -366,7 +420,14 @@ impl Grid {
                 }
                 Value::Empty => {
                     if let Content::Puzzle { board, notes, .. } = content {
-                        draw_notes(p, (x, y), pitch, board.candidates(cell), notes, mark);
+                        draw_notes(
+                            p,
+                            (x, y),
+                            pitch,
+                            board.candidates(cell),
+                            notes,
+                            marks[cell.index()],
+                        );
                     }
                 }
             }
@@ -404,6 +465,63 @@ impl Grid {
             }
         }
     }
+
+    fn draw_links(self, p: &mut Painter<'_>, exp: Explanation<'_>) {
+        let pitch = self.pitch();
+        let at = |cell: Cell, digit| {
+            note_center(
+                (
+                    AXIS + cell.col() as f32 * pitch,
+                    AXIS + cell.row() as f32 * pitch,
+                ),
+                pitch,
+                digit,
+            )
+        };
+        // Stop at the edges of the candidate marks, including on adjacent cells.
+        let mut link = |a, b, digit, color: Color| {
+            let (x, y) = at(a, digit);
+            let (u, v) = at(b, digit);
+            let inset = pitch * 0.16 / (u - x).hypot(v - y);
+            let (dx, dy) = ((u - x) * inset, (v - y) * inset);
+            p.line((x + dx, y + dy), (u - dx, v - dy), 2.0, color.alpha(0.42));
+        };
+        match exp.step {
+            Step::XYWing {
+                pivot,
+                wings: [a, b],
+                digits: [x, y, z],
+                targets,
+            } => {
+                link(*pivot, *a, *x, GREEN);
+                link(*pivot, *b, *y, GREEN);
+                if exp.layer == Layer::Conclusion {
+                    for &target in targets {
+                        link(target, *a, *z, BLUE);
+                        link(target, *b, *z, BLUE);
+                    }
+                }
+            }
+            Step::SimpleColoring { digit, links, .. } => {
+                for &unit in links {
+                    let mut pair = exp.before.positions(unit, *digit);
+                    if let (Some(a), Some(b)) = (pair.next(), pair.next()) {
+                        link(a, b, *digit, BLUE);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn note_center((x, y): (f32, f32), pitch: f32, digit: Digit) -> (f32, f32) {
+    let idx = digit.index();
+    let small = pitch / 3.0;
+    (
+        x + (0.5 + (idx % 3) as f32) * small,
+        y + (0.5 + (idx / 3) as f32) * small,
+    )
 }
 
 fn draw_notes(
@@ -417,28 +535,39 @@ fn draw_notes(
     let small = pitch / 3.0;
     let font = Font::ui((small * 0.70).max(11.0)).weight(FontWeight::MEDIUM);
     for digit in digits.iter() {
+        let square = matches!(mark, Mark::Notes { square: true, .. });
         let color = match mark {
             Mark::Place(d) if digit == d => GREEN,
-            Mark::Notes { circled, .. } if circled.contains(digit) => GREEN,
             Mark::Notes { removed, .. } if removed.contains(digit) => RED,
+            Mark::Notes { highlighted, .. } if highlighted.contains(digit) => {
+                if square {
+                    PURPLE
+                } else {
+                    GREEN
+                }
+            }
             _ if notes => Color::hex(0x596b87),
             _ => continue,
         };
-        let idx = digit.index();
-        let at = (
-            x + (0.5 + (idx % 3) as f32) * small,
-            y + (0.5 + (idx / 3) as f32) * small,
-        );
-        centered(p, font, at, DIGITS[idx], color);
+        let at = note_center((x, y), pitch, digit);
+        centered(p, font, at, DIGITS[digit.index()], color);
         let radius = small * 0.46;
-        match mark {
-            Mark::Notes { circled, .. } if circled.contains(digit) => {
-                p.circle(at, radius, 1.6, GREEN)
+        if let Mark::Notes {
+            highlighted,
+            removed,
+            ..
+        } = mark
+        {
+            if highlighted.contains(digit) {
+                if square {
+                    outline(p, at.0 - radius, at.1 - radius, radius * 2.0, 1.6, PURPLE);
+                } else {
+                    p.circle(at, radius, 1.6, GREEN);
+                }
             }
-            Mark::Notes { removed, .. } if removed.contains(digit) => {
-                p.line((at.0 - radius, at.1), (at.0 + radius, at.1), 1.9, RED)
+            if removed.contains(digit) {
+                p.line((at.0 - radius, at.1), (at.0 + radius, at.1), 1.9, RED);
             }
-            _ => {}
         }
     }
 }
@@ -464,6 +593,24 @@ pub fn legend(ui: &mut Ui<'_>, content: Content<'_>) {
             explanation: Some(exp),
             ..
         } if exp.after => [("已变化", GREEN), ("填入数字", BLUE), ("选中格", PALE_BLUE)],
+        Content::Puzzle {
+            explanation: Some(exp),
+            ..
+        } if exp.layer == Layer::Conclusion && matches!(exp.step, Step::XYWing { .. }) => {
+            [("中心与两翼", GREEN), ("目标连线", BLUE), ("待删候选", RED)]
+        }
+        Content::Puzzle {
+            explanation: Some(exp),
+            ..
+        } if exp.layer != Layer::Direction && matches!(exp.step, Step::SimpleColoring { .. }) => [
+            ("圆圈组", GREEN),
+            ("方框组", PURPLE),
+            if exp.layer == Layer::Conclusion {
+                ("待删候选", RED)
+            } else {
+                ("强关系", BLUE)
+            },
+        ],
         Content::Puzzle {
             explanation: Some(exp),
             ..

@@ -27,3 +27,13 @@ pub const X_WING_COLUMNS: &str =
 // Same source, with a hidden pair to apply before the two X-Wings.
 pub const X_WING_REPLAY: &str =
     "534008900672195348198340060809700023426803790703020000001000004207400030045006100";
+
+// Reduced from the same completed grid. The first ten techniques stall
+// immediately on each board. No prior eliminations or placements required.
+pub const XY_WING: &str =
+    "534678912672195348198342567059061423026003791013920856061000284087010635045006179";
+// Color trap followed by an XY-Wing using the previous elimination.
+pub const COLOR_TRAP: &str =
+    "534678912672195348198040567809701423420000791713924856901030204287419635340000109";
+pub const COLOR_WRAP: &str =
+    "534008910672195348198300507859001403400853790703900850900537284287419635345286179";

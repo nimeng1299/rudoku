@@ -296,7 +296,7 @@ impl Rudoku {
                 if width >= 640.0 {
                     ui.spacer();
                     let techniques = self.session.techniques();
-                    if width < 960.0 {
+                    if width < 1120.0 {
                         ui.text(format_args!(
                             "启用技巧  {} 项",
                             techniques.enabled().count()

@@ -51,6 +51,8 @@ fn target(step: &Step) -> Cell {
     match step {
         Step::Pointing { targets, .. }
         | Step::Claiming { targets, .. }
+        | Step::XYWing { targets, .. }
+        | Step::SimpleColoring { targets, .. }
         | Step::XWing { targets, .. } => targets[0],
         Step::NakedPair { targets, .. }
         | Step::HiddenPair { targets, .. }
