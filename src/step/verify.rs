@@ -72,41 +72,34 @@ impl Step {
                 cells,
                 digits,
                 targets,
+            } => verify_subset(
+                board,
+                *unit,
+                cells,
+                digits,
+                targets,
+                matches!(self, Self::NakedPair { .. }),
+            )?,
+            Self::NakedTriple {
+                unit,
+                cells,
+                digits,
+                targets,
+            }
+            | Self::HiddenTriple {
+                unit,
+                cells,
+                digits,
+                targets,
             } => {
-                let naked = matches!(self, Self::NakedPair { .. });
-                if cells[0] >= cells[1] || digits[0] >= digits[1] {
-                    return Err(InvalidEvidence);
-                }
-                if naked {
-                    let matching = unit
-                        .cells()
-                        .into_iter()
-                        .filter(|&cell| board.candidates(cell).iter().eq(*digits));
-                    if !matching.eq(*cells) {
-                        return Err(InvalidEvidence);
-                    }
-                } else if !digits
-                    .iter()
-                    .all(|&d| positions(board, *unit, d).eq(*cells))
-                {
-                    return Err(InvalidEvidence);
-                }
-                // Naked pairs remove their digits elsewhere. Hidden pairs remove
-                // every other digit inside the two cells. Check the entire unit.
-                let affected = unit
-                    .cells()
-                    .into_iter()
-                    .filter(|cell| cells.contains(cell) != naked)
-                    .flat_map(|cell| {
-                        board
-                            .candidates(cell)
-                            .iter()
-                            .filter(|d| digits.contains(d) == naked)
-                            .map(move |digit| (cell, digit))
-                    });
-                if targets.is_empty() || !affected.eq(targets.iter().copied()) {
-                    return Err(InvalidEffects);
-                }
+                verify_subset(
+                    board,
+                    *unit,
+                    cells,
+                    digits,
+                    targets,
+                    matches!(self, Self::NakedTriple { .. }),
+                )?;
             }
         }
         if let Some((cell, digit, peers)) = self.placement() {
@@ -121,6 +114,74 @@ impl Step {
         }
         Ok(())
     }
+}
+
+fn verify_subset<const N: usize>(
+    board: &Board,
+    unit: Unit,
+    cells: &[Cell; N],
+    digits: &[Digit; N],
+    targets: &[(Cell, Digit)],
+    naked: bool,
+) -> Result<(), StepError> {
+    if !cells.is_sorted_by(|a, b| a < b)
+        || !digits.is_sorted_by(|a, b| a < b)
+        || !cells.iter().all(|c| c.units().contains(&unit))
+    {
+        return Err(InvalidEvidence);
+    }
+    if naked {
+        // Check every candidate of each witness and the exact union. An extra
+        // cell confined to this group would lose all of its candidates.
+        for cell in unit.cells() {
+            let set = board.candidates(cell);
+            let confined = !set.is_empty() && set.iter().all(|d| digits.contains(&d));
+            if confined != cells.contains(&cell) || (confined && set.len() < 2) {
+                return Err(InvalidEvidence);
+            }
+        }
+        if !digits
+            .iter()
+            .all(|&d| cells.iter().any(|&c| board.candidates(c).contains(d)))
+        {
+            return Err(InvalidEvidence);
+        }
+    } else {
+        // Reconstruct each digit's positions, including any outside the claim.
+        for &digit in digits {
+            let mut count = 0;
+            for cell in positions(board, unit, digit) {
+                if !cells.contains(&cell) {
+                    return Err(InvalidEvidence);
+                }
+                count += 1;
+            }
+            if count < 2 {
+                return Err(InvalidEvidence);
+            }
+        }
+        if !cells
+            .iter()
+            .all(|&c| digits.iter().any(|&d| board.candidates(c).contains(d)))
+        {
+            return Err(InvalidEvidence);
+        }
+    }
+    let affected = unit
+        .cells()
+        .into_iter()
+        .filter(|cell| cells.contains(cell) != naked)
+        .flat_map(|cell| {
+            board
+                .candidates(cell)
+                .iter()
+                .filter(|d| digits.contains(d) == naked)
+                .map(move |digit| (cell, digit))
+        });
+    if targets.is_empty() || !affected.eq(targets.iter().copied()) {
+        return Err(InvalidEffects);
+    }
+    Ok(())
 }
 
 fn verify_lock(

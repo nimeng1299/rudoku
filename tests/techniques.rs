@@ -1,6 +1,6 @@
 mod fixtures;
 
-use fixtures::{CLAIMING, HIDDEN_PAIR, NAKED_PAIR};
+use fixtures::{CLAIMING, HIDDEN_PAIR, HIDDEN_TRIPLE, NAKED_PAIR, NAKED_TRIPLE};
 use rudoku::{
     Board, Cell, Change, Digit, NextStep, Proposal, Session, Status, Step,
     StepError::{InvalidEffects, InvalidEvidence},
@@ -317,6 +317,8 @@ fn actual_pair_examples_progress_after_all_five_simpler_techniques_stop() {
         session.set_techniques(Techniques {
             naked_pair: false,
             hidden_pair: false,
+            naked_triple: false,
+            hidden_triple: false,
             ..Techniques::default()
         });
         stuck(&session);
@@ -333,11 +335,16 @@ fn actual_pair_examples_progress_after_all_five_simpler_techniques_stop() {
     }
 }
 
-#[test]
-fn pair_directions_and_complete_multi_digit_effects_are_independently_verified() {
-    let unit = Unit::new(Row, 4).unwrap();
-    let cells = [cell(5, 1), cell(5, 5)];
-    let digits = [digit(2), digit(8)];
+// The same exclusions that establish a naked group are the targets of the
+// corresponding hidden group, and vice versa.
+fn check_subsets(
+    start: Board,
+    unit: Unit,
+    cells: &[Cell],
+    digits: &[Digit],
+    naked: Step,
+    hidden: Step,
+) {
     let mut inside = Vec::new();
     let mut outside = Vec::new();
     for c in unit.cells() {
@@ -349,43 +356,33 @@ fn pair_directions_and_complete_multi_digit_effects_are_independently_verified()
             }
         }
     }
-    for (expected, evidence, removals) in [
-        (
-            Step::NakedPair {
-                unit,
-                cells,
-                digits,
-                targets: outside.clone(),
-            },
-            &inside,
-            &outside,
-        ),
-        (
-            Step::HiddenPair {
-                unit,
-                cells,
-                digits,
-                targets: inside.clone(),
-            },
-            &outside,
-            &inside,
-        ),
-    ] {
+    let with_targets = |mut step: Step, effects: &[(Cell, Digit)]| {
+        match &mut step {
+            Step::NakedPair { targets, .. }
+            | Step::HiddenPair { targets, .. }
+            | Step::NakedTriple { targets, .. }
+            | Step::HiddenTriple { targets, .. } => *targets = effects.to_vec(),
+            _ => unreachable!(),
+        }
+        step
+    };
+    for (step, evidence, removals) in [(naked, &inside, &outside), (hidden, &outside, &inside)] {
+        let expected = with_targets(step, removals);
         let kind = expected.kind();
-        let mut session = only(exclude(evidence), kind);
+        let board = start.after(Change::Eliminate(evidence)).unwrap();
+        let source = board.step_count();
+        let mut session = only(board, kind);
         let p = preview(&session);
+        assert_eq!(p.step().focus_unit(), Some(unit));
         assert_eq!(p.support().exclusions.len(), evidence.len());
-        assert!(
-            p.support()
-                .exclusions
-                .iter()
-                .all(|&(c, d, s)| s == 1 && evidence.contains(&(c, d)))
-        );
-        // One extra candidate in either naked cell, or a third position for either hidden digit.
+        for &(c, d) in evidence {
+            assert!(p.support().exclusions.contains(&(c, d, source)));
+        }
+        // Restore an extra candidate in a naked cell or an extra position for a hidden digit.
         for index in [0, evidence.len() - 1] {
             let mut fewer = evidence.clone();
             fewer.remove(index);
-            let board = exclude(&fewer);
+            let board = start.after(Change::Eliminate(&fewer)).unwrap();
             assert_eq!(expected.verify(&board), Err(InvalidEvidence));
             stuck(&only(board, kind));
         }
@@ -397,22 +394,226 @@ fn pair_directions_and_complete_multi_digit_effects_are_independently_verified()
             duplicate,
             vec![(cells[0], digits[0])],
         ] {
-            let mut bad = expected.clone();
-            match &mut bad {
-                Step::NakedPair { targets, .. } | Step::HiddenPair { targets, .. } => {
-                    *targets = wrong
-                }
-                _ => unreachable!(),
-            }
+            let bad = with_targets(expected.clone(), &wrong);
             assert_eq!(bad.verify(session.board()), Err(InvalidEffects));
         }
         replay(&mut session, expected.clone());
-        for c in cells {
-            assert!(session.board().candidates(c).iter().eq(digits));
+        for &c in cells {
+            assert!(
+                session.board().candidates(c).iter().eq(digits
+                    .iter()
+                    .copied()
+                    .filter(|&d| start.candidates(c).contains(d)))
+            );
         }
         assert_eq!(expected.verify(session.board()), Err(InvalidEffects));
         stuck(&session);
     }
+}
+
+#[test]
+fn pair_directions_and_complete_multi_digit_effects_are_independently_verified() {
+    let unit = Unit::new(Row, 4).unwrap();
+    let cells = [cell(5, 1), cell(5, 5)];
+    let digits = [digit(2), digit(8)];
+    check_subsets(
+        Board::from_givens([None; 81]).unwrap(),
+        unit,
+        &cells,
+        &digits,
+        Step::NakedPair {
+            unit,
+            cells,
+            digits,
+            targets: vec![],
+        },
+        Step::HiddenPair {
+            unit,
+            cells,
+            digits,
+            targets: vec![],
+        },
+    );
+}
+
+#[test]
+fn triples_unlock_real_stalls_then_return_to_simpler_steps() {
+    for (puzzle, expected, next_cell, next_digit, removed_from, progress) in [
+        (
+            NAKED_TRIPLE,
+            Step::NakedTriple {
+                unit: Unit::new(Column, 0).unwrap(),
+                cells: [cell(2, 1), cell(4, 1), cell(6, 1)],
+                digits: [digit(6), digit(7), digit(8)],
+                targets: vec![
+                    (cell(3, 1), digit(6)),
+                    (cell(3, 1), digit(8)),
+                    (cell(7, 1), digit(6)),
+                    (cell(9, 1), digit(7)),
+                ],
+            },
+            cell(8, 3),
+            digit(7),
+            cell(9, 1),
+            7,
+        ),
+        (
+            HIDDEN_TRIPLE,
+            Step::HiddenTriple {
+                unit: Unit::new(Row, 8).unwrap(),
+                cells: [cell(9, 2), cell(9, 3), cell(9, 4)],
+                digits: [digit(3), digit(6), digit(9)],
+                targets: vec![
+                    (cell(9, 2), digit(2)),
+                    (cell(9, 2), digit(5)),
+                    (cell(9, 2), digit(7)),
+                    (cell(9, 2), digit(8)),
+                ],
+            },
+            cell(7, 2),
+            digit(8),
+            cell(9, 2),
+            2,
+        ),
+    ] {
+        let mut session = Session::new(puzzle.parse().unwrap());
+        let filled = session.board().filled_count();
+        session.set_techniques(Techniques {
+            naked_triple: false,
+            hidden_triple: false,
+            ..Techniques::default()
+        });
+        stuck(&session);
+        session.set_techniques(Techniques::default());
+        replay(&mut session, expected);
+        let next = preview(&session);
+        assert!(matches!(next.step(), Step::HiddenSingle { cell, digit, .. }
+            if *cell == next_cell && *digit == next_digit));
+        assert_eq!(next.support().exclusions, [(removed_from, next_digit, 1)]);
+        while let NextStep::Proposed(p) = session.next_step().unwrap() {
+            session.apply(&p).unwrap();
+        }
+        assert_eq!(session.board().filled_count(), filled + progress);
+        stuck(&session);
+    }
+}
+
+#[test]
+fn triples_use_the_union_in_rows_columns_and_blocks_and_check_every_removal() {
+    for (kind, numbers) in [(Row, [1, 2, 3]), (Column, [1, 2, 3]), (Block, [2, 5, 9])] {
+        let unit = Unit::new(kind, 4).unwrap();
+        let cells = [0, 4, 8].map(|i| unit.cells()[i]);
+        let digits = numbers.map(digit);
+        // Remove one different candidate from each witness. In both directions
+        // every witness has two of the three digits, never all three.
+        let gaps = [
+            (cells[0], digits[2]),
+            (cells[1], digits[0]),
+            (cells[2], digits[1]),
+        ];
+        check_subsets(
+            exclude(&gaps),
+            unit,
+            &cells,
+            &digits,
+            Step::NakedTriple {
+                unit,
+                cells,
+                digits,
+                targets: vec![],
+            },
+            Step::HiddenTriple {
+                unit,
+                cells,
+                digits,
+                targets: vec![],
+            },
+        );
+    }
+}
+
+#[test]
+fn triples_prefer_smaller_digits_over_earlier_cells_and_naked_over_hidden() {
+    let mut cut = Vec::new();
+    for (col, allowed) in [
+        (1, &[4, 5][..]),
+        (4, &[4, 5, 6]),
+        (7, &[4, 6]),
+        (2, &[1, 2, 3]),
+        (5, &[2, 3]),
+        (8, &[1, 3]),
+    ] {
+        let c = cell(5, col);
+        for d in Digit::all() {
+            if !allowed.contains(&d.get()) {
+                cut.push((c, d));
+            }
+        }
+    }
+    let board = exclude(&cut);
+    let p = preview(&only(board.clone(), Technique::HiddenTriple));
+    assert!(
+        matches!(p.step(), Step::HiddenTriple { digits, .. } if *digits == [7, 8, 9].map(digit))
+    );
+    let p = preview(&Session::new(board));
+    assert!(
+        matches!(p.step(), Step::NakedTriple { digits, .. } if *digits == [1, 2, 3].map(digit))
+    );
+}
+
+#[test]
+fn triples_require_three_distinct_cells_and_digits_and_the_full_union() {
+    for puzzle in [NAKED_TRIPLE, HIDDEN_TRIPLE] {
+        let session = Session::new(puzzle.parse().unwrap());
+        let p = preview(&session);
+        for edit in 0..5 {
+            let mut bad = p.step().clone();
+            let (cells, digits) = match &mut bad {
+                Step::NakedTriple { cells, digits, .. }
+                | Step::HiddenTriple { cells, digits, .. } => (cells, digits),
+                _ => unreachable!(),
+            };
+            match edit {
+                0 => cells[1] = cells[0],
+                1 => digits[1] = digits[0],
+                2 => cells.swap(0, 1),
+                3 => digits.swap(1, 2),
+                _ => cells[2] = cell(9, 9),
+            }
+            assert_eq!(bad.verify(session.board()), Err(InvalidEvidence));
+        }
+    }
+    // Three identical two-candidate cells (or three digits sharing just
+    // two positions) cannot be padded with an unrelated digit or cell.
+    let unit = Unit::new(Row, 0).unwrap();
+    let cells = [cell(1, 1), cell(1, 5), cell(1, 9)];
+    let digits = [digit(1), digit(2), digit(3)];
+    let naked = Step::NakedTriple {
+        unit,
+        cells,
+        digits,
+        targets: vec![],
+    };
+    let hidden = Step::HiddenTriple {
+        unit,
+        cells,
+        digits,
+        targets: vec![],
+    };
+    let mut cut = Vec::new();
+    for c in cells {
+        cut.extend(Digit::all().skip(2).map(|d| (c, d)));
+    }
+    let board = exclude(&cut);
+    assert_eq!(naked.verify(&board), Err(InvalidEvidence));
+    stuck(&only(board, naked.kind()));
+    cut.clear();
+    for c in unit.cells().into_iter().filter(|c| !cells[..2].contains(c)) {
+        cut.extend(digits.map(|d| (c, d)));
+    }
+    let board = exclude(&cut);
+    assert_eq!(hidden.verify(&board), Err(InvalidEvidence));
+    stuck(&only(board, hidden.kind()));
 }
 
 #[test]

@@ -56,6 +56,20 @@ pub enum Step {
         /// Non-pair digits removed from the two cells, ordered by cell then digit.
         targets: Vec<(Cell, Digit)>,
     },
+    NakedTriple {
+        unit: Unit,
+        cells: [Cell; 3],
+        /// Union of the three cells' candidates.
+        digits: [Digit; 3],
+        targets: Vec<(Cell, Digit)>,
+    },
+    HiddenTriple {
+        unit: Unit,
+        /// Union of the three digits' possible positions.
+        cells: [Cell; 3],
+        digits: [Digit; 3],
+        targets: Vec<(Cell, Digit)>,
+    },
 }
 
 /// Additional facts explaining why the other positions/digits are unavailable.
@@ -86,9 +100,11 @@ impl Support {
         }
     }
 
-    fn restrict_digits(&mut self, board: &Board, cell: Cell, digits: &[Digit]) {
-        for other in Digit::all().filter(|d| !digits.contains(d)) {
-            self.explain_absence(board, cell, other);
+    fn restrict_digits(&mut self, board: &Board, cells: &[Cell], digits: &[Digit]) {
+        for &cell in cells {
+            for other in Digit::all().filter(|d| !digits.contains(d)) {
+                self.explain_absence(board, cell, other);
+            }
         }
     }
 
@@ -141,7 +157,7 @@ impl Step {
                 support.restrict_positions(board, *unit, &[*cell], &[]);
             }
             Self::NakedSingle { cell, digit, .. } => {
-                support.restrict_digits(board, *cell, &[*digit]);
+                support.restrict_digits(board, &[*cell], &[*digit]);
             }
             Self::HiddenSingle {
                 unit, cell, digit, ..
@@ -163,11 +179,20 @@ impl Step {
                 support.restrict_positions(board, *unit, positions, &[*digit]);
             }
             Self::NakedPair { cells, digits, .. } => {
-                for &cell in cells {
-                    support.restrict_digits(board, cell, digits);
-                }
+                support.restrict_digits(board, cells, digits);
+            }
+            Self::NakedTriple { cells, digits, .. } => {
+                support.restrict_digits(board, cells, digits);
             }
             Self::HiddenPair {
+                unit,
+                cells,
+                digits,
+                ..
+            } => {
+                support.restrict_positions(board, *unit, cells, digits);
+            }
+            Self::HiddenTriple {
                 unit,
                 cells,
                 digits,
@@ -188,6 +213,8 @@ impl Step {
             Self::Claiming { .. } => Technique::Claiming,
             Self::NakedPair { .. } => Technique::NakedPair,
             Self::HiddenPair { .. } => Technique::HiddenPair,
+            Self::NakedTriple { .. } => Technique::NakedTriple,
+            Self::HiddenTriple { .. } => Technique::HiddenTriple,
         }
     }
 
@@ -202,7 +229,9 @@ impl Step {
             Self::FullHouse { unit, .. }
             | Self::HiddenSingle { unit, .. }
             | Self::NakedPair { unit, .. }
-            | Self::HiddenPair { unit, .. } => Some(*unit),
+            | Self::HiddenPair { unit, .. }
+            | Self::NakedTriple { unit, .. }
+            | Self::HiddenTriple { unit, .. } => Some(*unit),
             Self::Pointing { block, .. } => Some(*block),
             Self::Claiming { line, .. } => Some(*line),
         }
@@ -228,7 +257,10 @@ impl Step {
             Self::Pointing { digit, targets, .. } | Self::Claiming { digit, targets, .. } => {
                 targets.iter().map(|&cell| (cell, *digit)).collect()
             }
-            Self::NakedPair { targets, .. } | Self::HiddenPair { targets, .. } => targets.clone(),
+            Self::NakedPair { targets, .. }
+            | Self::HiddenPair { targets, .. }
+            | Self::NakedTriple { targets, .. }
+            | Self::HiddenTriple { targets, .. } => targets.clone(),
             _ => Vec::new(),
         }
     }
@@ -248,6 +280,12 @@ impl Step {
             Self::NakedPair { unit, .. } => format!("看看{unit}，哪两格都只剩相同的两个候选？"),
             Self::HiddenPair { unit, .. } => {
                 format!("看看{unit}，哪两个数字都只能放在相同的两格？")
+            }
+            Self::NakedTriple { unit, .. } => {
+                format!("看看{unit}，哪三格的候选合起来只有三个数字？")
+            }
+            Self::HiddenTriple { unit, .. } => {
+                format!("看看{unit}，哪三个数字的可放位置合起来只有三格？")
             }
         }
     }
@@ -301,6 +339,24 @@ impl Step {
             } => format!(
                 "{unit}的 {x} 和 {y} 都只能放在 {a} 和 {b}。这两个数各占一格，因此这两格不能再放其他数字。"
             ),
+            Self::NakedTriple {
+                unit,
+                cells,
+                digits: [x, y, z],
+                ..
+            } => format!(
+                "{unit}中，{} 的候选合起来只有 {x}、{y}、{z}。三格必须填不同的数，正好用完这三个数，所以本单元的其他格都不能填它们。",
+                coordinates(cells)
+            ),
+            Self::HiddenTriple {
+                unit,
+                cells,
+                digits: [x, y, z],
+                ..
+            } => format!(
+                "{unit}的 {x}、{y}、{z} 只能放在 {} 这三格里。每个数都要占一格，所以这三格不能再填其他数字。",
+                coordinates(cells)
+            ),
         }
     }
 
@@ -312,7 +368,10 @@ impl Step {
             Self::Pointing { digit, targets, .. } | Self::Claiming { digit, targets, .. } => {
                 format!("删除 {} 的候选 {digit}", coordinates(targets))
             }
-            Self::NakedPair { targets, .. } | Self::HiddenPair { targets, .. } => {
+            Self::NakedPair { targets, .. }
+            | Self::HiddenPair { targets, .. }
+            | Self::NakedTriple { targets, .. }
+            | Self::HiddenTriple { targets, .. } => {
                 let changes = targets
                     .chunk_by(|a, b| a.0 == b.0)
                     .map(|group| {

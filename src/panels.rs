@@ -52,6 +52,19 @@ impl Explanation<'_> {
                     .filter_map(|c| self.before.value(*c).digit());
                 write!(text, "同行、同列或同宫已有 {}。", list(blocked)).unwrap();
             }
+            Step::NakedTriple { cells, .. } => {
+                for &cell in cells {
+                    let digits = self.before.candidates(cell);
+                    write!(text, "{cell} 只剩 {{{}}}。", list(digits.iter())).unwrap();
+                }
+            }
+            Step::HiddenTriple { unit, digits, .. } => {
+                write!(text, "{unit}中，").unwrap();
+                for &digit in digits {
+                    let cells = self.before.positions(*unit, digit);
+                    write!(text, "{digit} 只能放在 {}。", list(cells)).unwrap();
+                }
+            }
             Step::HiddenSingle { .. }
             | Step::Claiming { .. }
             | Step::NakedPair { .. }

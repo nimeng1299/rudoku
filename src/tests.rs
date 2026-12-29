@@ -314,6 +314,8 @@ fn technique_changes_navigation_and_restart_discard_old_previews() {
         "行列指向宫",
         "显性数对",
         "隐性数对",
+        "显性三数组",
+        "隐性三数组",
     ] {
         h.click(Role::Switch, name);
     }
@@ -421,7 +423,7 @@ fn scroll_back_to_the_first_of_many_steps_then_return_to_completion() {
 #[test]
 fn enabled_techniques_control_preview_stops_and_completion_counts() {
     let mut h = window(1040, 800, 1.0);
-    let all = "最后一格、唯一候选、唯一位置、宫内锁定、行列指向宫、显性数对、隐性数对";
+    let all = "最后一格、唯一候选、唯一位置、宫内锁定、行列指向宫、显性数对、隐性数对、显性三数组、隐性三数组";
     paste(&mut h, &".".repeat(81));
     click(&mut h, "提示");
     assert!(has_text(&h, &format!("已检查的技巧为{all}")));
@@ -466,7 +468,7 @@ fn hidden_single_uses_a_unit_even_when_the_target_has_all_nine_candidates() {
 }
 
 #[test]
-fn claiming_and_pairs_show_exact_changes_and_replay_the_selected_target() {
+fn claiming_and_subsets_show_exact_changes_and_replay_the_selected_target() {
     let mut h = window(1120, 900, 1.0);
     for (puzzle, name, evidence, effect, before, after) in [
         (
@@ -493,6 +495,22 @@ fn claiming_and_pairs_show_exact_changes_and_replay_the_selected_target() {
             "R5C9，候选 1、6、9",
             "R5C9，候选 1、9",
         ),
+        (
+            fixtures::NAKED_TRIPLE,
+            "显性三数组",
+            "R2C1 只剩 {6、8}。R4C1 只剩 {7、8}。R6C1 只剩 {6、7}。",
+            "R3C1 从 {1、6、8、9} 变为 {1、9}",
+            "R3C1，候选 1、6、8、9",
+            "R3C1，候选 1、9",
+        ),
+        (
+            fixtures::HIDDEN_TRIPLE,
+            "隐性三数组",
+            "3 只能放在 R9C2、R9C3、R9C4。6 只能放在 R9C2、R9C3。9 只能放在 R9C3、R9C4。",
+            "R9C2 从 {2、3、5、6、7、8} 变为 {3、6}",
+            "R9C2，候选 2、3、5、6、7、8",
+            "R9C2，候选 3、6",
+        ),
     ] {
         paste(&mut h, puzzle);
         click(&mut h, "提示");
@@ -515,42 +533,83 @@ fn claiming_and_pairs_show_exact_changes_and_replay_the_selected_target() {
     }
 }
 
-#[test]
-fn hidden_pair_can_circle_two_digits_and_strike_a_third_in_the_same_cell() {
-    let mut h = window(1120, 900, 1.0);
-    paste(&mut h, fixtures::HIDDEN_PAIR);
-    h.click(Role::Switch, "显示候选");
+fn candidate_marked(h: &Harness<Rudoku>, c: Cell, digit: usize, deletion: bool) -> bool {
     let board = h.get(Role::Image, "数独棋盘").rect();
     let pitch = (board.w - 44.0) / 9.0;
     let size = pitch / 3.0;
-    let marked = |h: &Harness<Rudoku>, digit: usize| {
-        let image = h.snapshot();
-        let x = (board.x + 22.0 + 8.0 * pitch + ((digit - 1) % 3) as f32 * size) as usize;
-        let y = (board.y + 22.0 + 4.0 * pitch + ((digit - 1) / 3) as f32 * size) as usize;
-        (3..size as usize - 3).any(|dy| {
-            let start = (y + dy) * image.width as usize + x;
-            // Only the green witnesses and red deletion count, not the blue
-            // selection border that moves to this cell after applying the step.
-            image.pixels[start + 3..start + size as usize - 3]
-                .iter()
-                .any(|&pixel| {
-                    let [_, r, g, b] = pixel.to_be_bytes();
-                    if digit == 6 {
-                        r.saturating_sub(g) > 80
-                    } else {
-                        g.saturating_sub(r) > 60 && g > b
-                    }
-                })
-        })
-    };
-    click(&mut h, "提示");
-    assert!(!marked(&h, 1));
-    click(&mut h, "展开证据");
-    assert!(marked(&h, 1) && marked(&h, 9) && !marked(&h, 6));
-    click(&mut h, "显示结论");
-    assert!(marked(&h, 1) && marked(&h, 9) && marked(&h, 6));
-    click(&mut h, "应用本步");
-    assert!(!marked(&h, 1) && !marked(&h, 9) && !marked(&h, 6));
+    let image = h.snapshot();
+    let x = (board.x + 22.0 + c.col() as f32 * pitch + ((digit - 1) % 3) as f32 * size) as usize;
+    let y = (board.y + 22.0 + c.row() as f32 * pitch + ((digit - 1) / 3) as f32 * size) as usize;
+    (3..size as usize - 3).any(|dy| {
+        let start = (y + dy) * image.width as usize + x;
+        // Ignore the blue selection border that moves after applying the step.
+        image.pixels[start + 3..start + size as usize - 3]
+            .iter()
+            .any(|&pixel| {
+                let [_, r, g, b] = pixel.to_be_bytes();
+                if deletion {
+                    r.saturating_sub(g) > 80
+                } else {
+                    g.saturating_sub(r) > 60 && g > b
+                }
+            })
+    })
+}
+
+#[test]
+fn subsets_mark_only_present_witnesses_then_strike_the_targets_with_notes_hidden() {
+    let mut h = window(1120, 900, 1.0);
+    h.click(Role::Switch, "显示候选");
+    for (puzzle, witness, digits, absent, target, removed) in [
+        (fixtures::HIDDEN_PAIR, cell(4, 8), [1, 9], 2, cell(4, 8), 6),
+        (fixtures::NAKED_TRIPLE, cell(1, 0), [6, 8], 7, cell(2, 0), 8),
+        (
+            fixtures::HIDDEN_TRIPLE,
+            cell(8, 1),
+            [3, 6],
+            9,
+            cell(8, 1),
+            5,
+        ),
+    ] {
+        paste(&mut h, puzzle);
+        click(&mut h, "提示");
+        assert!(!candidate_marked(&h, witness, digits[0], false));
+        click(&mut h, "展开证据");
+        for (button, show_deletion) in [("显示结论", false), ("应用本步", true)] {
+            for digit in digits {
+                assert!(candidate_marked(&h, witness, digit, false));
+            }
+            assert!(!candidate_marked(&h, witness, absent, false));
+            assert_eq!(candidate_marked(&h, target, removed, true), show_deletion);
+            click(&mut h, button);
+        }
+        for digit in digits {
+            assert!(!candidate_marked(&h, witness, digit, false));
+        }
+        assert!(!candidate_marked(&h, target, removed, true));
+    }
+}
+
+#[test]
+fn enabled_techniques_fit_the_status_bar_at_compact_and_full_widths() {
+    let mut h = window(1040, 800, 1.0);
+    for width in [640, 959, 960, 1040, 1120, 1280] {
+        h.resize(width, 800);
+        let labels = h.all(Role::Label);
+        let status = labels
+            .iter()
+            .find(|n| n.name().is_some_and(|s| s.starts_with("启用技巧")))
+            .unwrap();
+        let rect = status.rect();
+        let progress = h.get(Role::Label, "步骤 0 / 0").rect();
+        assert!(
+            rect.x >= progress.x + progress.w
+                && rect.x + rect.w <= width as f32
+                && rect.h <= progress.h,
+            "{width} {rect:?} {progress:?}"
+        );
+    }
 }
 
 #[test]

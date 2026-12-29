@@ -76,6 +76,21 @@ impl Explanation<'_> {
         let conclusion = self.layer == Layer::Conclusion;
         let mut circled = Candidates::EMPTY;
         let mut removed = Candidates::EMPTY;
+        // Hidden groups can have both witnesses and removals in one cell.
+        let mut mark_group = |cells: &[Cell], digits: &[Digit], targets: &[(Cell, Digit)]| {
+            if cells.contains(&cell) {
+                circled = self
+                    .before
+                    .candidates(cell)
+                    .intersection(digits.iter().copied().collect());
+            }
+            if conclusion {
+                removed = targets
+                    .iter()
+                    .filter_map(|&(c, d)| (c == cell).then_some(d))
+                    .collect();
+            }
+        };
         match self.step {
             Step::Pointing {
                 digit,
@@ -138,18 +153,19 @@ impl Explanation<'_> {
                 digits,
                 targets,
                 ..
-            } => {
-                // For hidden pairs the evidence and the deletions share a cell.
-                if cells.contains(&cell) {
-                    circled = digits.iter().copied().collect();
-                }
-                if conclusion {
-                    removed = targets
-                        .iter()
-                        .filter_map(|&(c, d)| (c == cell).then_some(d))
-                        .collect();
-                }
+            } => mark_group(cells, digits, targets),
+            Step::NakedTriple {
+                cells,
+                digits,
+                targets,
+                ..
             }
+            | Step::HiddenTriple {
+                cells,
+                digits,
+                targets,
+                ..
+            } => mark_group(cells, digits, targets),
         }
         if self.after {
             return if removed.is_empty() {
