@@ -1,14 +1,19 @@
-//! Standard 9×9 Sudoku facts and local consistency checks, independent of the UI.
-//! Parse a [Board] from text or construct one from givens. Each accepted change
-//! produces a new snapshot. Choosing and justifying a technique is the caller's job.
+//! Standard 9×9 Sudoku facts and step-by-step reasoning, independent of the UI.
+//! Parse a [Board] from text and use a [Session] to request and confirm one step at a time.
 
 mod candidates;
 mod geometry;
 mod input;
+mod session;
+mod step;
+mod techniques;
 
 pub use candidates::{Candidates, Digit};
 pub use geometry::{Cell, Unit, UnitKind};
 pub use input::InputError;
+pub use session::{NextStep, Proposal, Record, Session};
+pub use step::{Step, StepError, Support};
+pub use techniques::Techniques;
 
 use std::fmt;
 
@@ -185,10 +190,17 @@ impl Board {
         self.effective[cell.index()]
     }
 
-    /// Only explicit eliminations have a step here. Direct blockers are
-    /// visible through [Cell::peers] and [Board::value].
+    /// Only explicit eliminations have a step here. For ordinary exclusions
+    /// caused by filled cells, see [Board::blockers].
     pub fn excluded_by(&self, cell: Cell, digit: Digit) -> Option<StepId> {
         self.facts.excluded_by[cell.index()][digit.index()]
+    }
+
+    /// Visible cells already holding this digit. [Board::value] distinguishes
+    /// original givens from placements and their source steps.
+    pub fn blockers(&self, cell: Cell, digit: Digit) -> impl Iterator<Item = Cell> {
+        cell.peers()
+            .filter(move |&peer| self.value(peer).digit() == Some(digit))
     }
 
     pub fn missing(&self, unit: Unit) -> Candidates {

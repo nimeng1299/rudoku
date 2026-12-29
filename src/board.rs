@@ -1,7 +1,8 @@
 use cpui::{Color, CursorIcon, Font, FontWeight, Key, Painter, Rect, Response, Ui};
 
-use crate::{BLUE, INK, MUTED, PALE_BLUE, WHITE};
-use rudoku::{Board, Candidates, Cell, Digit, Value};
+use crate::play::{Explanation, Layer};
+use crate::{BLUE, GREEN, INK, MUTED, PALE_BLUE, RED, WHITE};
+use rudoku::{Board, Candidates, Cell, Contradiction, Digit, InputError, Step, Value};
 
 const AXIS: f32 = 22.0;
 const DIGITS: [&str; 9] = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
@@ -13,14 +14,20 @@ pub struct Draft {
 }
 
 impl Draft {
-    pub fn show(&mut self, ui: &mut Ui<'_>) {
-        let grid = Grid::with_width(ui.available_width().min(396.0));
+    pub fn board(&self) -> Result<Board, InputError> {
+        Board::from_givens(std::array::from_fn(|i| self.cells[i / 9][i % 9]))
+    }
+
+    pub fn show(&mut self, ui: &mut Ui<'_>) -> bool {
+        let width = (ui.window_size().1 - 262.0).clamp(280.0, 396.0);
+        let grid = Grid::with_width(ui.available_width().min(width));
         let response = ui
             .column()
             .self_center()
             .children(|ui| grid.show(ui, &mut self.selected, Content::Draft(&self.cells)));
         ui.focus_on_open(&response);
         let slot = &mut self.cells[self.selected.row()][self.selected.col()];
+        let before = *slot;
         if ui.key_pressed_on(&response, Key::Backspace) || ui.key_pressed_on(&response, Key::Delete)
         {
             *slot = None;
@@ -29,19 +36,109 @@ impl Draft {
         {
             *slot = Digit::new(digit - b'0');
         }
+        before != *slot
     }
 }
 
 #[derive(Clone, Copy)]
 pub enum Content<'a> {
-    Sample(&'a Board, bool),
+    Puzzle {
+        board: &'a Board,
+        notes: bool,
+        explanation: Option<Explanation<'a>>,
+        conflict: Option<Contradiction>,
+    },
     Draft(&'a [[Option<Digit>; 9]; 9]),
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Mark {
+    None,
+    Focus,
+    Blocker,
+    Circle(Digit),
+    Remove(Digit),
+    Place(Digit),
+    Changed,
+    Conflict,
+}
+
+impl Explanation<'_> {
+    fn mark(self, cell: Cell) -> Mark {
+        let conclusion = self.layer == Layer::Conclusion;
+        match self.step {
+            Step::Pointing {
+                digit,
+                positions,
+                targets,
+                ..
+            } => {
+                if !self.after && self.layer != Layer::Direction {
+                    if positions.contains(&cell) {
+                        return Mark::Circle(*digit);
+                    }
+                    if self.support.blockers.contains(&cell) {
+                        return Mark::Blocker;
+                    }
+                }
+                if conclusion && targets.contains(&cell) {
+                    return if self.after {
+                        Mark::Changed
+                    } else {
+                        Mark::Remove(*digit)
+                    };
+                }
+            }
+            Step::NakedSingle {
+                cell: target,
+                digit,
+                peers,
+            } => {
+                if cell == *target {
+                    return match self.layer {
+                        Layer::Direction => Mark::Focus,
+                        Layer::Evidence => Mark::Circle(*digit),
+                        Layer::Conclusion if self.after => Mark::Changed,
+                        Layer::Conclusion => Mark::Place(*digit),
+                    };
+                }
+                if conclusion && peers.contains(&cell) {
+                    return if self.after {
+                        Mark::Changed
+                    } else {
+                        Mark::Remove(*digit)
+                    };
+                }
+            }
+        }
+        Mark::None
+    }
+}
+
 impl Content<'_> {
+    fn mark(self, cell: Cell) -> Mark {
+        match self {
+            Self::Puzzle {
+                explanation: Some(explanation),
+                ..
+            } => explanation.mark(cell),
+            Self::Puzzle {
+                conflict: Some(reason),
+                ..
+            } => {
+                let involved = match reason {
+                    Contradiction::NoCandidates(target) => cell == target,
+                    Contradiction::NoPosition(unit, _) => cell.units().contains(&unit),
+                };
+                if involved { Mark::Conflict } else { Mark::None }
+            }
+            _ => Mark::None,
+        }
+    }
+
     fn value(self, cell: Cell) -> Value {
         match self {
-            Self::Sample(board, _) => board.value(cell),
+            Self::Puzzle { board, .. } => board.value(cell),
             Self::Draft(cells) => cells[cell.row()][cell.col()].map_or(Value::Empty, Value::Given),
         }
     }
@@ -52,13 +149,17 @@ impl Content<'_> {
             Value::Placed { digit, .. } => format!("推导数字 {digit}"),
             Value::Empty => match self {
                 Self::Draft(_) => "空格".to_string(),
-                Self::Sample(board, _) => {
+                Self::Puzzle { board, .. } => {
                     let digits = board
                         .candidates(cell)
                         .iter()
                         .map(|d| d.to_string())
                         .collect::<Vec<_>>();
-                    format!("候选 {}", digits.join("、"))
+                    if digits.is_empty() {
+                        "无候选".to_owned()
+                    } else {
+                        format!("候选 {}", digits.join("、"))
+                    }
                 }
             },
         }
@@ -101,7 +202,7 @@ impl Grid {
         let canvas = ui.canvas(self.width(), self.side + AXIS + 3.0);
         let canvas = match content {
             Content::Draft(_) => canvas.ime().aria_label("题面草稿"),
-            Content::Sample(..) => canvas
+            Content::Puzzle { .. } => canvas
                 .keys(&[Key::Left, Key::Right, Key::Up, Key::Down])
                 .aria_label("数独棋盘"),
         };
@@ -169,16 +270,26 @@ impl Grid {
         for cell in Cell::all() {
             let (x, y) = (axis(cell.col()), axis(cell.row()));
             let center = (x + pitch / 2.0, y + pitch / 2.0);
-            let bg = if cell == selected {
-                PALE_BLUE
-            } else if Some(cell) == hover {
-                Color::hex(0xf1f5fb)
-            } else {
-                WHITE
+            let mark = content.mark(cell);
+            let bg = match mark {
+                Mark::Remove(_) | Mark::Conflict => Color::hex(0xffedf0),
+                Mark::Focus | Mark::Blocker | Mark::Circle(_) | Mark::Place(_) | Mark::Changed => {
+                    Color::hex(0xe3f7f0)
+                }
+                _ if cell == selected => PALE_BLUE,
+                _ if Some(cell) == hover => Color::hex(0xf1f5fb),
+                _ => WHITE,
             };
             p.rect(Rect::new(x, y, pitch, pitch), bg);
             if cell == selected {
                 outline(p, x + 1.5, y + 1.5, pitch - 3.0, 2.3, BLUE);
+            }
+            match mark {
+                Mark::Focus | Mark::Blocker | Mark::Place(_) | Mark::Changed => {
+                    outline(p, x + 4.0, y + 4.0, pitch - 8.0, 1.8, GREEN)
+                }
+                Mark::Conflict => outline(p, x + 4.0, y + 4.0, pitch - 8.0, 1.8, RED),
+                _ => {}
             }
             let font = Font::ui(pitch * 0.54);
             match content.value(cell) {
@@ -187,8 +298,8 @@ impl Grid {
                     centered(p, font, center, DIGITS[digit.index()], BLUE)
                 }
                 Value::Empty => {
-                    if let Content::Sample(board, true) = content {
-                        draw_notes(p, (x, y), pitch, board.candidates(cell));
+                    if let Content::Puzzle { board, notes, .. } = content {
+                        draw_notes(p, (x, y), pitch, board.candidates(cell), notes, mark);
                     }
                 }
             }
@@ -204,19 +315,60 @@ impl Grid {
             p.line((t, AXIS), (t, axis(9)), width, color);
             p.line((AXIS, t), (axis(9), t), width, color);
         }
+        if let Content::Puzzle {
+            explanation:
+                Some(Explanation {
+                    step: Step::Pointing { block, .. },
+                    after: false,
+                    ..
+                }),
+            ..
+        } = content
+        {
+            let origin = block.cells()[0];
+            outline(
+                p,
+                axis(origin.col()) + 1.0,
+                axis(origin.row()) + 1.0,
+                3.0 * pitch - 2.0,
+                3.0,
+                GREEN,
+            );
+        }
     }
 }
 
-fn draw_notes(p: &mut Painter<'_>, (x, y): (f32, f32), pitch: f32, digits: Candidates) {
+fn draw_notes(
+    p: &mut Painter<'_>,
+    (x, y): (f32, f32),
+    pitch: f32,
+    digits: Candidates,
+    notes: bool,
+    mark: Mark,
+) {
     let small = pitch / 3.0;
     let font = Font::ui((small * 0.70).max(11.0)).weight(FontWeight::MEDIUM);
     for digit in digits.iter() {
+        let color = match mark {
+            Mark::Circle(d) | Mark::Place(d) if digit == d => GREEN,
+            Mark::Remove(d) if digit == d => RED,
+            _ if notes => Color::hex(0x596b87),
+            _ => continue,
+        };
         let idx = digit.index();
         let at = (
             x + (0.5 + (idx % 3) as f32) * small,
             y + (0.5 + (idx / 3) as f32) * small,
         );
-        centered(p, font, at, DIGITS[idx], Color::hex(0x596b87));
+        centered(p, font, at, DIGITS[idx], color);
+        let radius = small * 0.46;
+        match mark {
+            Mark::Circle(d) if digit == d => p.circle(at, radius, 1.6, GREEN),
+            Mark::Remove(d) if digit == d => {
+                p.line((at.0 - radius, at.1), (at.0 + radius, at.1), 1.9, RED)
+            }
+            _ => {}
+        }
     }
 }
 
@@ -232,10 +384,35 @@ fn centered(p: &mut Painter<'_>, font: Font, (x, y): (f32, f32), text: &str, col
     p.text(font, (x - w / 2.0, y - font.size * 0.64), text, color);
 }
 
-pub fn legend(ui: &mut Ui<'_>) {
-    ui.row().w_fill().justify_center().gap(22).children(|ui| {
-        for (label, color) in [("题面数字", INK), ("填入数字", BLUE), ("选中格", PALE_BLUE)]
-        {
+pub fn legend(ui: &mut Ui<'_>, content: Content<'_>) {
+    let items = match content {
+        Content::Puzzle {
+            conflict: Some(_), ..
+        } => [("局部矛盾", RED), ("题面数字", INK), ("选中格", PALE_BLUE)],
+        Content::Puzzle {
+            explanation: Some(exp),
+            ..
+        } if exp.after => [("已变化", GREEN), ("填入数字", BLUE), ("选中格", PALE_BLUE)],
+        Content::Puzzle {
+            explanation: Some(exp),
+            ..
+        } if exp.layer == Layer::Conclusion => [
+            ("依据 / 待填", GREEN),
+            ("待删候选", RED),
+            ("选中格", PALE_BLUE),
+        ],
+        Content::Puzzle {
+            explanation: Some(_),
+            ..
+        } => [
+            ("观察范围", GREEN),
+            ("填入数字", BLUE),
+            ("选中格", PALE_BLUE),
+        ],
+        _ => [("题面数字", INK), ("填入数字", BLUE), ("选中格", PALE_BLUE)],
+    };
+    ui.row().w_fill().justify_center().gap(16).children(|ui| {
+        for (label, color) in items {
             ui.row().gap(6).h(20).children(|ui| {
                 ui.column()
                     .size(12, 12)

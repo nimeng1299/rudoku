@@ -1,119 +1,339 @@
-use crate::demo::STEPS;
-use crate::{BLUE, PALE_BLUE, Rudoku, tag};
+use crate::play::{Explanation, Layer, View};
+use crate::{BLUE, GREEN, PALE_BLUE, RED, Rudoku, tag, technique_names};
 use cpui::{IconName as Icon, Ui};
+use rudoku::Step;
+use std::fmt::{Display, Write};
+
+fn list(items: impl IntoIterator<Item = impl Display>) -> String {
+    items
+        .into_iter()
+        .map(|item| item.to_string())
+        .collect::<Vec<_>>()
+        .join("、")
+}
+
+impl Explanation<'_> {
+    fn details(self) -> String {
+        let mut text = String::new();
+        let support = self.support;
+        match self.step {
+            Step::Pointing { block, digit, .. } => {
+                for row in block.cells().as_chunks::<3>().0 {
+                    if row.iter().all(|c| support.occupied.contains(c)) {
+                        write!(text, "第 {} 行在宫内已填满。", row[0].row() + 1).unwrap();
+                    } else {
+                        for &c in row.iter().filter(|c| support.occupied.contains(c)) {
+                            write!(text, "{c} 已填 {}。", self.before.value(c).digit().unwrap())
+                                .unwrap();
+                        }
+                    }
+                }
+                for by in &support.blockers {
+                    let blocked = block
+                        .cells()
+                        .into_iter()
+                        .filter(|c| by.sees(*c) && !support.occupied.contains(c));
+                    write!(text, "{by} 已有 {digit}，排除了 {}。", list(blocked)).unwrap();
+                }
+            }
+            Step::NakedSingle { .. } if !support.blockers.is_empty() => {
+                let blocked = support
+                    .blockers
+                    .iter()
+                    .filter_map(|c| self.before.value(*c).digit());
+                write!(text, "同行、同列或同宫已有 {}。", list(blocked)).unwrap();
+            }
+            _ => {}
+        }
+        for (cell, digit, step) in &support.exclusions {
+            write!(text, "第 {step} 步已删除 {cell} 的候选 {digit}。").unwrap();
+        }
+        text
+    }
+
+    fn effects(self) -> String {
+        match self.step {
+            Step::Pointing { targets, digit, .. } => {
+                let changes = targets.iter().map(|&cell| {
+                    let digits = self.before.candidates(cell);
+                    let remaining = digits.iter().filter(|d| d != digit);
+                    format!(
+                        "{cell} 从 {{{}}} 变为 {{{}}}",
+                        list(digits.iter()),
+                        list(remaining)
+                    )
+                });
+                format!("{}。本步不填数。", changes.collect::<Vec<_>>().join("，"))
+            }
+            Step::NakedSingle { digit, peers, .. } if !peers.is_empty() => {
+                format!(
+                    "{} 同步删除候选 {digit}，共 {} 处。",
+                    list(peers),
+                    peers.len()
+                )
+            }
+            Step::NakedSingle { .. } => "其他格的候选不变。".to_owned(),
+        }
+    }
+
+    fn show(self, ui: &mut Ui<'_>) {
+        if self.layer == Layer::Direction {
+            ui.text(self.step.hint()).w_fill().line_height(24);
+            return;
+        }
+        ui.text(self.details())
+            .w_fill()
+            .text_size(14)
+            .line_height(22)
+            .muted();
+        ui.text(self.step.reason()).w_fill().line_height(23);
+        if self.layer == Layer::Conclusion {
+            ui.column()
+                .w_fill()
+                .p(12)
+                .gap(6)
+                .rounded(10)
+                .bg(PALE_BLUE)
+                .children(|ui| {
+                    ui.text(self.step.action())
+                        .w_fill()
+                        .font_semibold()
+                        .text_color(BLUE)
+                        .line_height(23);
+                    ui.text(self.effects())
+                        .w_fill()
+                        .text_size(14)
+                        .line_height(21);
+                });
+        }
+    }
+}
 
 impl Rudoku {
     pub(super) fn steps(&mut self, ui: &mut Ui<'_>) {
+        ui.column().w_fill().gap(16).children(|ui| {
+            ui.column()
+                .w_fill()
+                .p(20)
+                .gap(14)
+                .rounded(16)
+                .bg_surface()
+                .bordered()
+                .children(|ui| {
+                    self.heading(ui);
+                    self.hint_panel(ui);
+                });
+            self.history(ui);
+        });
+    }
+
+    fn heading(&self, ui: &mut Ui<'_>) {
+        ui.row().w_fill().gap(9).children(|ui| {
+            if let View::Review { index, after } = self.view {
+                ui.icon(Icon::History).size(21).text_color(BLUE);
+                let when = if after { "执行后" } else { "执行前" };
+                ui.heading(format_args!("第 {} 步 · {when}", index + 1))
+                    .text_size(18);
+                ui.spacer();
+                tag(ui, self.session.history()[index].step.technique());
+            } else {
+                ui.icon(Icon::Lightbulb).size(21).text_color(BLUE);
+                ui.heading("逐步提示").text_size(18);
+                ui.spacer();
+                if ui
+                    .button("技巧设置")
+                    .small()
+                    .outline()
+                    .icon(Icon::Settings)
+                    .clicked()
+                {
+                    ui.open_dialog("技巧设置");
+                }
+            }
+        });
+    }
+
+    fn hint_panel(&mut self, ui: &mut Ui<'_>) {
+        match self.view {
+            View::Preview { layer, .. } => self.preview(ui, layer),
+            View::Review { index, after } => self.replay(ui, index, after),
+            View::Complete => {
+                let history = self.session.history();
+                let singles = history
+                    .iter()
+                    .filter(|r| matches!(r.step, Step::NakedSingle { .. }))
+                    .count();
+                ui.text("已完成，全部 27 个单元均符合规则。")
+                    .w_fill()
+                    .text_color(GREEN);
+                ui.text(format_args!(
+                    "唯一候选 {singles} 步，宫内锁定 {} 步。",
+                    history.len() - singles
+                ))
+                .muted()
+                .w_fill();
+            }
+            View::Conflict(reason) => {
+                ui.text(format_args!("局部矛盾 · {reason}。"))
+                    .text_color(RED)
+                    .w_fill()
+                    .line_height(23);
+            }
+            View::Stuck => {
+                let techniques = self.session.techniques();
+                if techniques.naked_single || techniques.pointing {
+                    ui.text("目前启用的技巧找不到下一步。").w_fill();
+                    ui.text(format_args!(
+                        "已检查的技巧为{}。可在「技巧设置」中调整。",
+                        technique_names(techniques)
+                    ))
+                    .w_fill()
+                    .muted()
+                    .line_height(22);
+                } else {
+                    ui.text("尚未启用技巧。请在「技巧设置」中选择至少一项。")
+                        .w_fill()
+                        .line_height(22);
+                }
+            }
+            View::Ready | View::Failed(_) => {
+                if let View::Failed(error) = self.view {
+                    ui.text(error).text_color(RED).w_fill().line_height(22);
+                } else {
+                    ui.text("先观察盘面，再逐层查看证据和结论。只有点击「应用本步」才会改变盘面。")
+                        .w_fill()
+                        .muted()
+                        .line_height(23);
+                }
+                if ui
+                    .button("提示")
+                    .icon(Icon::Lightbulb)
+                    .primary()
+                    .large()
+                    .w_fill()
+                    .clicked()
+                {
+                    self.request_hint();
+                }
+            }
+        }
+    }
+
+    fn preview(&mut self, ui: &mut Ui<'_>, layer: Layer) {
+        let (title, next) = match layer {
+            Layer::Direction => ("1 / 3   观察哪里", "展开证据"),
+            Layer::Evidence => ("2 / 3   为什么", "显示结论"),
+            Layer::Conclusion => ("3 / 3   本步改变什么", "应用本步"),
+        };
+        let explanation = self.explanation().unwrap();
+        ui.row().w_fill().gap(8).children(|ui| {
+            ui.text(title).font_semibold().text_color(BLUE);
+            if layer != Layer::Direction {
+                ui.spacer();
+                tag(ui, explanation.step.technique());
+            }
+        });
+        explanation.show(ui);
+        ui.row().w_fill().gap(10).children(|ui| {
+            if ui.button("取消").outline().large().clicked() {
+                self.resume();
+            }
+            let icon = if layer == Layer::Conclusion {
+                Icon::Check
+            } else {
+                Icon::ChevronRight
+            };
+            if ui
+                .button(next)
+                .icon_end(icon)
+                .primary()
+                .large()
+                .w_fill()
+                .clicked()
+            {
+                self.advance_preview();
+            }
+        });
+    }
+
+    fn replay(&mut self, ui: &mut Ui<'_>, index: usize, after: bool) {
+        self.explanation().unwrap().show(ui);
+        ui.row().w_fill().gap(10).children(|ui| {
+            let toggle = if after {
+                "查看执行前"
+            } else {
+                "查看执行后"
+            };
+            if ui.button(toggle).outline().w_fill().clicked() {
+                self.view = View::Review {
+                    index,
+                    after: !after,
+                };
+            }
+            if ui.button("返回当前").primary().w_fill().clicked() {
+                self.resume();
+            }
+        });
+    }
+
+    fn history(&mut self, ui: &mut Ui<'_>) {
         ui.column()
             .w_fill()
             .p(20)
-            .gap(16)
+            .gap(12)
             .rounded(16)
             .bg_surface()
             .bordered()
             .children(|ui| {
+                let history = self.session.history();
                 ui.row().w_fill().gap(9).children(|ui| {
                     ui.icon(Icon::ListOrdered).size(21).text_color(BLUE);
-                    ui.heading("解题步骤").text_size(18);
+                    ui.heading("推理历史").text_size(18);
                     ui.spacer();
-                    tag(ui, &format!("共 {} 步", STEPS.len()));
+                    tag(ui, &format!("共 {} 步", history.len()));
                 });
-                ui.separator();
-
+                if history.is_empty() {
+                    ui.text("应用第一步后，可在这里回看依据和变化。")
+                        .muted()
+                        .w_fill()
+                        .text_size(14)
+                        .line_height(22);
+                    return;
+                }
+                let mut chosen = match self.view {
+                    View::Review { index, .. } => Some(index),
+                    _ => None,
+                };
+                let mut clicked = None;
                 let mut theme = ui.theme();
-                theme.row_height = 50.0;
+                theme.row_height = 44.0;
                 theme.muted = PALE_BLUE;
-                let mut frame = self.current;
                 ui.with_theme(theme, |ui| {
-                    ui.column().w_fill().gap(5).children(|ui| {
-                        ui.sidebar_item(&mut frame, 0, "初始盘面").icon(Icon::Table);
-                        for (i, step) in STEPS.iter().enumerate() {
-                            ui.sidebar_item(
-                                &mut frame,
-                                i + 1,
-                                format_args!("{}.  {}", i + 1, step.action),
-                            )
-                            .badge(step.technique);
-                        }
-                    });
-                });
-                ui.separator();
-                ui.row().w_fill().gap(10).children(|ui| {
-                    if ui
-                        .button("上一步")
-                        .outline()
-                        .large()
+                    ui.scroll()
                         .w_fill()
-                        .icon(Icon::ChevronLeft)
-                        .disabled(frame == 0)
-                        .clicked()
-                    {
-                        frame -= 1;
-                    }
-                    if ui
-                        .button("下一步")
-                        .primary()
-                        .large()
-                        .w_fill()
-                        .icon_end(Icon::ChevronRight)
-                        .disabled(frame == STEPS.len())
-                        .clicked()
-                    {
-                        frame += 1;
-                    }
+                        .h(48 * history.len().min(4) as i32)
+                        .gap(4)
+                        .children(|ui| {
+                            for (i, record) in history.iter().enumerate().rev() {
+                                ui.key(i, |ui| {
+                                    if ui
+                                        .sidebar_item(
+                                            &mut chosen,
+                                            Some(i),
+                                            format_args!("{}.  {}", i + 1, record.step.action()),
+                                        )
+                                        .badge(record.step.technique())
+                                        .clicked()
+                                    {
+                                        clicked = Some(i);
+                                    }
+                                });
+                            }
+                        });
                 });
-                if frame != self.current {
-                    self.go_to(frame);
+                if let Some(index) = clicked {
+                    self.review(index);
                 }
             });
     }
-
-    pub(super) fn dialogs(&mut self, ui: &mut Ui<'_>) {
-        ui.dialog("新建").title("新建数独").children(|ui| {
-            ui.text("点击选格或按方向键移动，输入 1 至 9，按退格键清除。")
-                .w_fill();
-            self.draft.show(ui);
-            draft_footer(ui, "新建");
-        });
-        ui.dialog("粘贴题目").title("粘贴题目").children(|ui| {
-            ui.text("输入 81 个数字或九行九列的题面，用 0 或英文句点表示空格。")
-                .w_fill()
-                .line_height(22);
-            ui.textarea(&mut self.pasted)
-                .aria_label("题面草稿")
-                .mono()
-                .autofocus()
-                .w_fill()
-                .multiline(9)
-                .placeholder("在这里输入或粘贴题面");
-            draft_footer(ui, "粘贴题目");
-        });
-        ui.dialog("使用说明")
-            .title("Rudoku · 示例模式")
-            .children(|ui| {
-                for line in [
-                    "选择步骤或使用「上一步」「下一步」切换示例盘面。「重新开始」回到初始盘面。",
-                    "点击棋盘选格，按方向键移动。使用「显示候选」开关控制小数字的显示。",
-                    "目前仅演示两个固定步骤，新建和粘贴的题目只供试填。",
-                ] {
-                    ui.text(line).w_fill().line_height(23);
-                }
-                if ui.button("知道了").primary().self_end().clicked() {
-                    ui.close_dialog("使用说明");
-                }
-            });
-    }
-}
-
-fn draft_footer(ui: &mut Ui<'_>, id: &str) {
-    ui.text("当前仅供试填，尚未接入校验和导入。关闭后将丢弃草稿，示例进度不变。")
-        .w_fill()
-        .muted()
-        .line_height(22);
-    ui.row().w_fill().justify_end().gap(8).children(|ui| {
-        if ui.button("关闭").outline().clicked() {
-            ui.close_dialog(id);
-        }
-        ui.button("载入题目").primary().disabled(true);
-    });
 }

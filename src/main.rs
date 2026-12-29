@@ -2,11 +2,13 @@
 
 mod board;
 mod demo;
+mod dialogs;
 mod panels;
+mod play;
 
-use cpui::{App, Color, FontSet, IconName as Icon, Locale, Options, Rect, Theme, Ui};
-use demo::{STEPS, TARGET};
-use rudoku::{Board, Cell};
+use cpui::{App, Color, FontSet, IconName as Icon, Key, Locale, Options, Rect, Theme, Ui};
+use play::View;
+use rudoku::{Cell, InputError, Session, Techniques};
 
 const BLUE: Color = Color::hex(0x365ee8);
 const PALE_BLUE: Color = Color::hex(0xeaf0ff);
@@ -14,6 +16,8 @@ const INK: Color = Color::hex(0x1b2a46);
 const MUTED: Color = Color::hex(0x61718c);
 const WHITE: Color = Color::hex(0xffffff);
 const BORDER: Color = Color::hex(0xdfe5ef);
+const GREEN: Color = Color::hex(0x04785f);
+const RED: Color = Color::hex(0xc43646);
 const HEADER: f32 = 68.0;
 const FOOTER: f32 = 42.0;
 const GAP: f32 = 20.0;
@@ -51,34 +55,33 @@ fn main() -> Result<(), cpui::Error> {
 struct Rudoku {
     selected: Cell,
     notes: bool,
-    // Frame 0 is the initial board. Each step selects its resulting snapshot.
-    frames: Vec<Board>,
-    current: usize,
+    sample: bool,
+    session: Session,
+    view: View,
     pasted: String,
     draft: board::Draft,
+    input_error: Option<InputError>,
 }
 
 impl Default for Rudoku {
     fn default() -> Self {
         Self {
-            selected: TARGET,
+            selected: Cell::default(),
             notes: true,
-            frames: demo::frames(),
-            current: 0,
+            sample: true,
+            session: Session::new(demo::PUZZLE.parse().expect("valid demo puzzle")),
+            view: View::Ready,
             pasted: String::new(),
             draft: board::Draft::default(),
+            input_error: None,
         }
     }
 }
 
 impl Rudoku {
-    fn go_to(&mut self, frame: usize) {
-        self.current = frame;
-        self.selected = TARGET;
-    }
-
     fn toolbar(&mut self, ui: &mut Ui<'_>, width: f32) {
-        let compact = width < 840.0;
+        let compact = width < 960.0;
+        let review = matches!(self.view, View::Review { .. });
         ui.row()
             .w_fill()
             .h(HEADER)
@@ -114,6 +117,7 @@ impl Rudoku {
                     .clicked()
                 {
                     self.draft = board::Draft::default();
+                    self.input_error = None;
                     ui.open_dialog("新建");
                 }
                 if ui
@@ -124,6 +128,7 @@ impl Rudoku {
                     .clicked()
                 {
                     self.pasted.clear();
+                    self.input_error = None;
                     ui.open_dialog("粘贴题目");
                 }
                 if ui
@@ -133,7 +138,29 @@ impl Rudoku {
                     .when(compact, |b| b.icon_only().tooltip("重新开始"))
                     .clicked()
                 {
-                    self.go_to(0);
+                    self.load(self.session.snapshot(0).unwrap().clone(), self.sample);
+                }
+                if ui
+                    .button("撤销")
+                    .icon(Icon::Undo)
+                    .ghost()
+                    .when(compact, |b| b.icon_only().tooltip("撤销"))
+                    .disabled(review || self.session.history().is_empty())
+                    .clicked()
+                    && self.session.undo()
+                {
+                    self.resume();
+                }
+                if ui
+                    .button("重做")
+                    .icon(Icon::Redo)
+                    .ghost()
+                    .when(compact, |b| b.icon_only().tooltip("重做"))
+                    .disabled(review || !self.session.can_redo())
+                    .clicked()
+                    && self.session.redo()
+                {
+                    self.resume();
                 }
                 ui.spacer();
                 ui.switch(&mut self.notes, "显示候选");
@@ -155,8 +182,16 @@ impl Rudoku {
     }
 
     fn board_panel(&mut self, ui: &mut Ui<'_>, grid: board::Grid) {
-        let selected = self.selected;
-        let content = board::Content::Sample(&self.frames[self.current], self.notes);
+        let mut selected = self.selected;
+        let content = board::Content::Puzzle {
+            board: self.current_board(),
+            notes: self.notes,
+            explanation: self.explanation(),
+            conflict: match self.view {
+                View::Conflict(reason) => Some(reason),
+                _ => None,
+            },
+        };
         ui.column()
             .w(grid.width() + PADDING * 2.0)
             .p(PADDING)
@@ -167,17 +202,36 @@ impl Rudoku {
             .children(|ui| {
                 ui.row().w_fill().h(28).gap(9).children(|ui| {
                     ui.heading("数独棋盘").text_size(18);
-                    tag(ui, "示例题");
+                    if matches!(self.view, View::Review { .. }) {
+                        tag(ui, self.view.label());
+                    } else if self.sample {
+                        tag(ui, "示例题");
+                    }
                     ui.spacer();
                     ui.icon(Icon::Locate).size(16).text_color(BLUE);
                     ui.text(selected.to_string())
                         .font_semibold()
                         .text_color(BLUE);
-                    ui.text(content.description(selected)).muted().text_size(13);
+                    ui.text(content.description(selected))
+                        .muted()
+                        .text_size(13)
+                        .truncate();
+                    if ui
+                        .button("候选来源")
+                        .small()
+                        .ghost()
+                        .icon(Icon::Search)
+                        .icon_only()
+                        .tooltip("候选来源")
+                        .clicked()
+                    {
+                        ui.open_dialog("候选来源");
+                    }
                 });
-                grid.show(ui, &mut self.selected, content);
-                board::legend(ui);
+                grid.show(ui, &mut selected, content);
+                board::legend(ui, content);
             });
+        self.selected = selected;
     }
 
     fn workspace(&mut self, ui: &mut Ui<'_>, width: f32, height: f32) {
@@ -220,32 +274,42 @@ impl Rudoku {
             .text_size(13)
             .muted()
             .children(|ui| {
-                let status = if self.current == 0 {
-                    "初始盘面"
-                } else {
-                    "步骤回放"
-                };
                 ui.row().gap(7).children(|ui| {
                     ui.column()
                         .size(8, 8)
                         .rounded_full()
                         .bg(BLUE)
                         .children(|_| {});
-                    ui.text(status).text_color(INK);
+                    ui.text(self.view.label()).text_color(INK);
                 });
                 divider(ui);
                 ui.text(format_args!(
                     "已填 {} / 81",
-                    self.frames[self.current].filled_count()
+                    self.current_board().filled_count()
                 ));
                 divider(ui);
-                ui.text(format_args!("步骤 {} / {}", self.current, STEPS.len()));
+                ui.text(format_args!(
+                    "步骤 {} / {}",
+                    self.current_board().step_count(),
+                    self.session.history().len()
+                ));
                 if width >= 640.0 {
                     ui.spacer();
-                    ui.icon(Icon::Keyboard).size(16).text_color(MUTED);
-                    ui.text("方向键移动选中格");
+                    ui.text(format_args!(
+                        "启用技巧  {}",
+                        technique_names(self.session.techniques())
+                    ));
                 }
             });
+    }
+}
+
+fn technique_names(techniques: Techniques) -> &'static str {
+    match (techniques.naked_single, techniques.pointing) {
+        (true, true) => "唯一候选、宫内锁定",
+        (true, false) => "唯一候选",
+        (false, true) => "宫内锁定",
+        (false, false) => "无",
     }
 }
 
@@ -266,6 +330,11 @@ fn tag(ui: &mut Ui<'_>, text: &str) {
 
 impl App for Rudoku {
     fn ui(&mut self, ui: &mut Ui<'_>) {
+        if ui.key_pressed(Key::Escape)
+            && matches!(self.view, View::Preview { .. } | View::Review { .. })
+        {
+            self.resume();
+        }
         let (width, height) = ui.window_size();
         ui.column().fill().children(|ui| {
             self.toolbar(ui, width);
