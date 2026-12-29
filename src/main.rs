@@ -5,7 +5,8 @@ mod demo;
 mod panels;
 
 use cpui::{App, Color, FontSet, IconName as Icon, Locale, Options, Rect, Theme, Ui};
-use demo::{Cell, STEPS, TARGET};
+use demo::{STEPS, TARGET};
+use rudoku::{Board, Cell};
 
 const BLUE: Color = Color::hex(0x365ee8);
 const PALE_BLUE: Color = Color::hex(0xeaf0ff);
@@ -51,6 +52,7 @@ struct Rudoku {
     selected: Cell,
     notes: bool,
     // Frame 0 is the initial board. Each step selects its resulting snapshot.
+    frames: Vec<Board>,
     current: usize,
     pasted: String,
     draft: board::Draft,
@@ -61,6 +63,7 @@ impl Default for Rudoku {
         Self {
             selected: TARGET,
             notes: true,
+            frames: demo::frames(),
             current: 0,
             pasted: String::new(),
             draft: board::Draft::default(),
@@ -71,11 +74,7 @@ impl Default for Rudoku {
 impl Rudoku {
     fn go_to(&mut self, frame: usize) {
         self.current = frame;
-        self.selected = if frame == 0 {
-            TARGET
-        } else {
-            STEPS[frame - 1].cell
-        };
+        self.selected = TARGET;
     }
 
     fn toolbar(&mut self, ui: &mut Ui<'_>, width: f32) {
@@ -157,6 +156,7 @@ impl Rudoku {
 
     fn board_panel(&mut self, ui: &mut Ui<'_>, grid: board::Grid) {
         let selected = self.selected;
+        let content = board::Content::Sample(&self.frames[self.current], self.notes);
         ui.column()
             .w(grid.width() + PADDING * 2.0)
             .p(PADDING)
@@ -170,18 +170,12 @@ impl Rudoku {
                     tag(ui, "示例题");
                     ui.spacer();
                     ui.icon(Icon::Locate).size(16).text_color(BLUE);
-                    ui.text(demo::coord(selected))
+                    ui.text(selected.to_string())
                         .font_semibold()
                         .text_color(BLUE);
-                    ui.text(demo::entry(self.current, selected).description())
-                        .muted()
-                        .text_size(13);
+                    ui.text(content.description(selected)).muted().text_size(13);
                 });
-                grid.show(
-                    ui,
-                    &mut self.selected,
-                    board::Content::Sample(self.current, self.notes),
-                );
+                grid.show(ui, &mut self.selected, content);
                 board::legend(ui);
             });
     }
@@ -240,7 +234,10 @@ impl Rudoku {
                     ui.text(status).text_color(INK);
                 });
                 divider(ui);
-                ui.text(format_args!("已填 {} / 81", demo::FILLED[self.current]));
+                ui.text(format_args!(
+                    "已填 {} / 81",
+                    self.frames[self.current].filled_count()
+                ));
                 divider(ui);
                 ui.text(format_args!("步骤 {} / {}", self.current, STEPS.len()));
                 if width >= 640.0 {

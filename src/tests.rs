@@ -15,6 +15,10 @@ fn click(h: &mut Harness<Rudoku>, name: &str) {
     h.click(Role::Button, name);
 }
 
+fn cell(row: usize, col: usize) -> Cell {
+    Cell::new(row, col).unwrap()
+}
+
 fn board_value(h: &Harness<Rudoku>) -> String {
     h.get(Role::Image, "数独棋盘")
         .node
@@ -29,10 +33,10 @@ fn candidate_switch_hides_all_pencil_marks() {
     let board = h.get(Role::Image, "数独棋盘").rect();
     let pitch = (board.w - 44.0) / 9.0;
     // Inspect the rendered cell interiors, ignoring grid lines and the selection border.
-    let ink = |h: &Harness<Rudoku>, (r, c): Cell| {
+    let ink = |h: &Harness<Rudoku>, cell: Cell| {
         let image = h.snapshot();
-        let x = (board.x + 22.0 + c as f32 * pitch) as usize;
-        let y = (board.y + 22.0 + r as f32 * pitch) as usize;
+        let x = (board.x + 22.0 + cell.col() as f32 * pitch) as usize;
+        let y = (board.y + 22.0 + cell.row() as f32 * pitch) as usize;
         let inner = 5..pitch as usize - 5;
         inner
             .clone()
@@ -43,11 +47,11 @@ fn candidate_switch_hides_all_pencil_marks() {
             .filter(|&&pixel| (pixel >> 8) & 0xff < 170)
             .count()
     };
-    assert!(ink(&h, (0, 3)) > 0);
+    assert!(ink(&h, cell(0, 3)) > 0);
     h.click(Role::Switch, "显示候选");
-    assert_eq!(ink(&h, (0, 3)), 0);
+    assert_eq!(ink(&h, cell(0, 3)), 0);
     assert_eq!(ink(&h, TARGET), 0);
-    assert_eq!(ink(&h, (2, 0)), 0);
+    assert_eq!(ink(&h, cell(2, 0)), 0);
 }
 
 #[test]
@@ -59,7 +63,7 @@ fn select_cells_across_scales_and_resize() {
             let bounds = h.get(Role::Image, "数独棋盘").rect();
             let side = bounds.w - 44.0;
             let origin = (bounds.x + 22.0, bounds.y + 22.0);
-            for (x, y, expected) in [
+            for (x, y, (r, c)) in [
                 (3.0, 3.0, (0, 0)),
                 (side - 3.0, 3.0, (0, 8)),
                 (3.0, side - 3.0, (8, 0)),
@@ -69,10 +73,14 @@ fn select_cells_across_scales_and_resize() {
                 (side / 3.0 + 2.0, 6.0, (0, 3)),
             ] {
                 h.click_at((origin.0 + x, origin.1 + y));
-                assert_eq!(h.app.selected, expected, "scale {scale}, bounds {bounds:?}");
+                assert_eq!(
+                    h.app.selected,
+                    cell(r, c),
+                    "scale {scale}, bounds {bounds:?}"
+                );
             }
             h.click_at((origin.0 - 5.0, origin.1 + 5.0));
-            assert_eq!(h.app.selected, (0, 3));
+            assert_eq!(h.app.selected, cell(0, 3));
         }
     }
 }
@@ -81,13 +89,13 @@ fn select_cells_across_scales_and_resize() {
 fn board_focus_controls_keyboard_selection() {
     let mut h = window(1040, 800, 1.0);
     h.click(Role::Image, "数独棋盘");
-    assert_eq!(h.app.selected, (4, 4));
+    assert_eq!(h.app.selected, cell(4, 4));
     h.key(Key::Left);
     h.key(Key::Up);
-    assert_eq!(h.app.selected, (3, 3));
+    assert_eq!(h.app.selected, cell(3, 3));
     h.click(Role::Switch, "显示候选");
     h.key(Key::Right);
-    assert_eq!(h.app.selected, (3, 3));
+    assert_eq!(h.app.selected, cell(3, 3));
     assert_eq!(h.app.current, 0);
 }
 
@@ -105,6 +113,41 @@ fn step_controls_move_between_fixed_frames() {
     assert_eq!(board_value(&h), "R3C7，候选 3");
     click(&mut h, "重新开始");
     assert_eq!(h.app.current, 0);
+}
+
+#[test]
+fn replay_and_visibility_changes_preserve_candidate_sources() {
+    let mut h = window(1040, 800, 1.0);
+    let snapshots = h.app.frames.clone();
+    let five = rudoku::Digit::new(5).unwrap();
+    assert_eq!(snapshots[0].excluded_by(TARGET, five), None);
+    assert_eq!(snapshots[1].excluded_by(TARGET, five), Some(1));
+    assert_eq!(snapshots[2].excluded_by(TARGET, five), Some(1));
+    h.click(Role::Link, "2.  在 R3C7 填入 3");
+    for (r, c, before, after) in [
+        (0, 6, "R1C7，候选 1、3、5", "R1C7，候选 1、5"),
+        (1, 6, "R2C7，候选 1、3、9", "R2C7，候选 1、9"),
+        (2, 0, "R3C1，候选 3、5、7", "R3C1，候选 5、7"),
+    ] {
+        let bounds = h.get(Role::Image, "数独棋盘").rect();
+        let pitch = (bounds.w - 44.0) / 9.0;
+        let center = (
+            bounds.x + 22.0 + (c as f32 + 0.5) * pitch,
+            bounds.y + 22.0 + (r as f32 + 0.5) * pitch,
+        );
+        h.click_at(center);
+        assert_eq!(board_value(&h), after);
+        click(&mut h, "上一步");
+        h.click_at(center);
+        assert_eq!(board_value(&h), before);
+        h.click(Role::Switch, "显示候选");
+        h.frame();
+        assert_eq!(board_value(&h), before);
+        click(&mut h, "下一步");
+    }
+    click(&mut h, "重新开始");
+    assert_eq!(board_value(&h), "R3C7，候选 3、5");
+    assert_eq!(h.app.frames, snapshots);
 }
 
 #[test]

@@ -1,7 +1,7 @@
 use cpui::{Color, CursorIcon, Font, FontWeight, Key, Painter, Rect, Response, Ui};
 
-use crate::demo::{self, Cell, Entry};
 use crate::{BLUE, INK, MUTED, PALE_BLUE, WHITE};
+use rudoku::{Board, Candidates, Cell, Digit, Value};
 
 const AXIS: f32 = 22.0;
 const DIGITS: [&str; 9] = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
@@ -9,7 +9,7 @@ const DIGITS: [&str; 9] = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
 #[derive(Default)]
 pub struct Draft {
     selected: Cell,
-    cells: [[&'static str; 9]; 9],
+    cells: [[Option<Digit>; 9]; 9],
 }
 
 impl Draft {
@@ -20,31 +20,46 @@ impl Draft {
             .self_center()
             .children(|ui| grid.show(ui, &mut self.selected, Content::Draft(&self.cells)));
         ui.focus_on_open(&response);
-        let (row, col) = self.selected;
+        let slot = &mut self.cells[self.selected.row()][self.selected.col()];
         if ui.key_pressed_on(&response, Key::Backspace) || ui.key_pressed_on(&response, Key::Delete)
         {
-            self.cells[row][col] = "";
+            *slot = None;
         } else if let Some(ime) = ui.ime_on(&response)
             && let [digit @ b'1'..=b'9'] = ime.text().as_bytes()
         {
-            self.cells[row][col] = DIGITS[(digit - b'1') as usize];
+            *slot = Digit::new(digit - b'0');
         }
     }
 }
 
 #[derive(Clone, Copy)]
 pub enum Content<'a> {
-    Sample(usize, bool),
-    Draft(&'a [[&'static str; 9]; 9]),
+    Sample(&'a Board, bool),
+    Draft(&'a [[Option<Digit>; 9]; 9]),
 }
 
 impl Content<'_> {
-    fn entry(self, cell: Cell) -> Entry {
+    fn value(self, cell: Cell) -> Value {
         match self {
-            Self::Sample(frame, _) => demo::entry(frame, cell),
-            Self::Draft(cells) => match cells[cell.0][cell.1] {
-                "" => Entry::Blank,
-                d => Entry::Given(d),
+            Self::Sample(board, _) => board.value(cell),
+            Self::Draft(cells) => cells[cell.row()][cell.col()].map_or(Value::Empty, Value::Given),
+        }
+    }
+
+    pub fn description(self, cell: Cell) -> String {
+        match self.value(cell) {
+            Value::Given(d) => format!("题面数字 {d}"),
+            Value::Placed { digit, .. } => format!("推导数字 {digit}"),
+            Value::Empty => match self {
+                Self::Draft(_) => "空格".to_string(),
+                Self::Sample(board, _) => {
+                    let digits = board
+                        .candidates(cell)
+                        .iter()
+                        .map(|d| d.to_string())
+                        .collect::<Vec<_>>();
+                    format!("候选 {}", digits.join("、"))
+                }
             },
         }
     }
@@ -74,8 +89,10 @@ impl Grid {
     fn hit(self, (x, y): (f32, f32)) -> Option<Cell> {
         let (x, y) = (x - AXIS, y - AXIS);
         let inside = 0.0..self.side;
-        (inside.contains(&x) && inside.contains(&y))
-            .then(|| ((y / self.pitch()) as usize, (x / self.pitch()) as usize))
+        if !inside.contains(&x) || !inside.contains(&y) {
+            return None;
+        }
+        Cell::new((y / self.pitch()) as usize, (x / self.pitch()) as usize)
     }
 
     pub fn show(self, ui: &mut Ui<'_>, selected: &mut Cell, content: Content<'_>) -> Response {
@@ -92,9 +109,8 @@ impl Grid {
             .track_pointer()
             .aria_description("用方向键移动选中格")
             .aria_value(format_args!(
-                "{}，{}",
-                demo::coord(*selected),
-                content.entry(*selected).description()
+                "{selected}，{}",
+                content.description(*selected)
             ))
             .paint(|p| {
                 let response = p.response();
@@ -110,26 +126,26 @@ impl Grid {
                 *selected = cell;
             }
         }
-        let (r, c) = selected;
+        let (mut r, mut c) = (selected.row(), selected.col());
         if ui.key_pressed_on(&response, Key::Left) {
-            *c = c.saturating_sub(1);
+            c = c.saturating_sub(1);
         }
         if ui.key_pressed_on(&response, Key::Right) {
-            *c = (*c + 1).min(8);
+            c = (c + 1).min(8);
         }
         if ui.key_pressed_on(&response, Key::Up) {
-            *r = r.saturating_sub(1);
+            r = r.saturating_sub(1);
         }
         if ui.key_pressed_on(&response, Key::Down) {
-            *r = (*r + 1).min(8);
+            r = (r + 1).min(8);
         }
+        *selected = Cell::new(r, c).unwrap();
         response
     }
 
     fn draw(self, p: &mut Painter<'_>, content: Content<'_>, selected: Cell, hover: Option<Cell>) {
         let pitch = self.pitch();
         let axis = |index: usize| AXIS + index as f32 * pitch;
-        let notes = matches!(content, Content::Sample(_, true));
 
         for (i, label) in DIGITS.iter().enumerate() {
             let pos = axis(i) + pitch / 2.0;
@@ -139,40 +155,41 @@ impl Grid {
                 font,
                 (pos, 8.0),
                 label,
-                if i == selected.1 { BLUE } else { MUTED },
+                if i == selected.col() { BLUE } else { MUTED },
             );
             centered(
                 p,
                 font,
                 (8.0, pos),
                 label,
-                if i == selected.0 { BLUE } else { MUTED },
+                if i == selected.row() { BLUE } else { MUTED },
             );
         }
 
-        for row in 0..9 {
-            for col in 0..9 {
-                let cell = (row, col);
-                let (x, y) = (axis(col), axis(row));
-                let center = (x + pitch / 2.0, y + pitch / 2.0);
-                let bg = if cell == selected {
-                    PALE_BLUE
-                } else if Some(cell) == hover {
-                    Color::hex(0xf1f5fb)
-                } else {
-                    WHITE
-                };
-                p.rect(Rect::new(x, y, pitch, pitch), bg);
-                if cell == selected {
-                    outline(p, x + 1.5, y + 1.5, pitch - 3.0, 2.3, BLUE);
+        for cell in Cell::all() {
+            let (x, y) = (axis(cell.col()), axis(cell.row()));
+            let center = (x + pitch / 2.0, y + pitch / 2.0);
+            let bg = if cell == selected {
+                PALE_BLUE
+            } else if Some(cell) == hover {
+                Color::hex(0xf1f5fb)
+            } else {
+                WHITE
+            };
+            p.rect(Rect::new(x, y, pitch, pitch), bg);
+            if cell == selected {
+                outline(p, x + 1.5, y + 1.5, pitch - 3.0, 2.3, BLUE);
+            }
+            let font = Font::ui(pitch * 0.54);
+            match content.value(cell) {
+                Value::Given(d) => centered(p, font.bold(), center, DIGITS[d.index()], INK),
+                Value::Placed { digit, .. } => {
+                    centered(p, font, center, DIGITS[digit.index()], BLUE)
                 }
-                let font = Font::ui(pitch * 0.54);
-                match content.entry(cell) {
-                    Entry::Blank => {}
-                    Entry::Given(d) => centered(p, font.bold(), center, d, INK),
-                    Entry::Placed(d) => centered(p, font, center, d, BLUE),
-                    Entry::Notes(digits) if notes => draw_notes(p, (x, y), pitch, digits),
-                    Entry::Notes(_) => {}
+                Value::Empty => {
+                    if let Content::Sample(board, true) = content {
+                        draw_notes(p, (x, y), pitch, board.candidates(cell));
+                    }
                 }
             }
         }
@@ -190,11 +207,11 @@ impl Grid {
     }
 }
 
-fn draw_notes(p: &mut Painter<'_>, (x, y): (f32, f32), pitch: f32, digits: &str) {
+fn draw_notes(p: &mut Painter<'_>, (x, y): (f32, f32), pitch: f32, digits: Candidates) {
     let small = pitch / 3.0;
     let font = Font::ui((small * 0.70).max(11.0)).weight(FontWeight::MEDIUM);
-    for digit in digits.bytes() {
-        let idx = (digit - b'1') as usize;
+    for digit in digits.iter() {
+        let idx = digit.index();
         let at = (
             x + (0.5 + (idx % 3) as f32) * small,
             y + (0.5 + (idx / 3) as f32) * small,
