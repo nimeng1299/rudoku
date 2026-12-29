@@ -207,8 +207,13 @@ impl Board {
         self.missing[unit.slot()]
     }
 
+    // For a row the bits name columns, and for a column they name rows.
+    pub(crate) fn position_mask(&self, unit: Unit, digit: Digit) -> u16 {
+        self.positions[unit.slot()][digit.index()]
+    }
+
     pub fn positions(&self, unit: Unit, digit: Digit) -> impl Iterator<Item = Cell> {
-        let mask = self.positions[unit.slot()][digit.index()];
+        let mask = self.position_mask(unit, digit);
         unit.cells()
             .into_iter()
             .enumerate()
@@ -224,7 +229,7 @@ impl Board {
         }
         for unit in Unit::all() {
             for digit in self.missing(unit).iter() {
-                if self.positions[unit.slot()][digit.index()] == 0 {
+                if self.position_mask(unit, digit) == 0 {
                     return Status::Contradiction(Contradiction::NoPosition(unit, digit));
                 }
             }

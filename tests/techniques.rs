@@ -1,6 +1,8 @@
 mod fixtures;
 
-use fixtures::{CLAIMING, HIDDEN_PAIR, HIDDEN_TRIPLE, NAKED_PAIR, NAKED_TRIPLE};
+use fixtures::{
+    CLAIMING, HIDDEN_PAIR, HIDDEN_TRIPLE, NAKED_PAIR, NAKED_TRIPLE, X_WING_COLUMNS, X_WING_ROWS,
+};
 use rudoku::{
     Board, Cell, Change, Digit, NextStep, Proposal, Session, Status, Step,
     StepError::{InvalidEffects, InvalidEvidence},
@@ -319,6 +321,7 @@ fn actual_pair_examples_progress_after_all_five_simpler_techniques_stop() {
             hidden_pair: false,
             naked_triple: false,
             hidden_triple: false,
+            x_wing: false,
             ..Techniques::default()
         });
         stuck(&session);
@@ -481,6 +484,7 @@ fn triples_unlock_real_stalls_then_return_to_simpler_steps() {
         session.set_techniques(Techniques {
             naked_triple: false,
             hidden_triple: false,
+            x_wing: false,
             ..Techniques::default()
         });
         stuck(&session);
@@ -650,9 +654,191 @@ fn within_a_technique_prefer_fewer_witnesses_then_unit_digit_and_cell_order() {
 }
 
 #[test]
+fn x_wings_unlock_real_stalls_and_leave_the_new_single_for_the_next_step() {
+    for (puzzle, bases, covers, number, targets) in [
+        (
+            X_WING_ROWS,
+            [2, 4].map(|i| Unit::new(Row, i).unwrap()),
+            [2, 7].map(|i| Unit::new(Column, i).unwrap()),
+            6,
+            [cell(2, 3), cell(4, 8)],
+        ),
+        (
+            X_WING_COLUMNS,
+            [3, 8].map(|i| Unit::new(Column, i).unwrap()),
+            [1, 4].map(|i| Unit::new(Row, i).unwrap()),
+            1,
+            [cell(2, 8), cell(5, 2)],
+        ),
+    ] {
+        let mut session = Session::new(puzzle.parse().unwrap());
+        session.set_techniques(Techniques {
+            x_wing: false,
+            ..Techniques::default()
+        });
+        stuck(&session);
+        session.set_techniques(Techniques::default());
+        let expected = Step::XWing {
+            bases,
+            covers,
+            digit: digit(number),
+            targets: targets.to_vec(),
+        };
+        assert_eq!(expected.focus_units(), bases);
+        assert!(!preview(&session).support().blockers.is_empty());
+        replay(&mut session, expected);
+        let next = preview(&session);
+        assert!(
+            matches!(next.step(), Step::NakedSingle { cell: c, digit: d, .. }
+            if *c == targets[1] && *d == digit(2))
+        );
+        assert_eq!(next.support().exclusions, [(targets[1], digit(number), 1)]);
+        session.apply(&next).unwrap();
+        stuck(&session);
+    }
+}
+
+#[test]
+fn x_wings_use_effective_candidates_in_both_directions_and_skip_empty_effects() {
+    for (base, cover, number) in [(Row, Column, 4), (Column, Row, 9)] {
+        let bases = [1, 6].map(|i| Unit::new(base, i).unwrap());
+        let covers = [2, 7].map(|i| Unit::new(cover, i).unwrap());
+        let d = digit(number);
+        let at = |r, c| if base == Row { cell(r, c) } else { cell(c, r) };
+        let mut cut = Vec::new();
+        let mut targets = Vec::new();
+        for r in 1..=9 {
+            for c in 1..=9 {
+                match ([2, 7].contains(&r), [3, 8].contains(&c)) {
+                    (true, false) => cut.push((at(r, c), d)),
+                    (false, true) => targets.push(at(r, c)),
+                    _ => {}
+                }
+            }
+        }
+        targets.sort_unstable();
+        let board = exclude(&cut);
+        let mut session = only(board.clone(), Technique::XWing);
+        let p = preview(&session);
+        assert_eq!(
+            p.support().exclusions,
+            cut.iter().map(|&(c, d)| (c, d, 1)).collect::<Vec<_>>()
+        );
+        let expected = Step::XWing {
+            bases,
+            covers,
+            digit: d,
+            targets,
+        };
+        replay(&mut session, expected.clone());
+        stuck(&session);
+        let no_change = Step::XWing {
+            bases,
+            covers,
+            digit: d,
+            targets: vec![],
+        };
+        assert_eq!(no_change.verify(session.board()), Err(InvalidEffects));
+
+        // A third position, a missing corner, or two different pairs invalidate the claim.
+        for (extra, missing) in [(true, false), (false, true), (true, true)] {
+            let mut broken = cut.clone();
+            if extra {
+                broken.pop();
+            }
+            if missing {
+                broken.push((at(7, 8), d));
+            }
+            let other = exclude(&broken);
+            assert_eq!(expected.verify(&other), Err(InvalidEvidence));
+            stuck(&only(other, Technique::XWing));
+        }
+    }
+}
+
+#[test]
+fn x_wings_prefer_rows_then_line_pairs_then_digits_even_with_only_one_cover_to_clear() {
+    let mut cut = Vec::new();
+    for (kind, pair, keep, n) in [
+        (Column, [0, 5], [0, 7], 1),
+        (Row, [1, 7], [0, 5], 2),
+        (Row, [1, 6], [1, 6], 8),
+        (Row, [1, 6], [2, 7], 5),
+    ] {
+        for i in pair {
+            let cells = Unit::new(kind, i).unwrap().cells();
+            for (j, cell) in cells.into_iter().enumerate() {
+                if !keep.contains(&j) {
+                    cut.push((cell, digit(n)));
+                }
+            }
+        }
+    }
+    let other_rows = [1, 3, 4, 5, 6, 8, 9];
+    cut.extend(other_rows.map(|r| (cell(r, 3), digit(5))));
+    let p = preview(&only(exclude(&cut), Technique::XWing));
+    assert_eq!(
+        p.step(),
+        &Step::XWing {
+            bases: [1, 6].map(|i| Unit::new(Row, i).unwrap()),
+            covers: [2, 7].map(|i| Unit::new(Column, i).unwrap()),
+            digit: digit(5),
+            targets: other_rows.map(|r| cell(r, 8)).to_vec(),
+        }
+    );
+}
+
+#[test]
+fn x_wing_rechecks_the_line_pairs_and_every_target() {
+    let board: Board = X_WING_ROWS.parse().unwrap();
+    let bases = [2, 4].map(|i| Unit::new(Row, i).unwrap());
+    let covers = [2, 7].map(|i| Unit::new(Column, i).unwrap());
+    let targets = [cell(2, 3), cell(4, 8)];
+    let check = |bases, covers, targets| {
+        Step::XWing {
+            bases,
+            covers,
+            digit: digit(6),
+            targets,
+        }
+        .verify(&board)
+    };
+    for (from, to) in [
+        ([bases[0]; 2], covers),
+        (bases, [covers[0]; 2]),
+        ([bases[1], bases[0]], covers),
+        (bases, [covers[1], covers[0]]),
+        (bases, bases),
+        ([bases[0], covers[1]], covers),
+        (bases, [covers[0], Unit::new(Block, 7).unwrap()]),
+        (covers, bases),
+    ] {
+        assert_eq!(check(from, to, targets.to_vec()), Err(InvalidEvidence));
+    }
+    let [a, b] = targets;
+    for wrong in [
+        vec![],
+        vec![a],
+        vec![a, a, b],
+        vec![b, a],
+        vec![a, cell(3, 3), b],
+        vec![a, b, cell(9, 9)],
+    ] {
+        assert_eq!(check(bases, covers, wrong), Err(InvalidEffects));
+    }
+}
+
+#[test]
 fn a_whole_puzzle_can_be_replayed_and_solved_again_in_the_same_order() {
-    let puzzle =
-        "530070000600195000098000060800060003400803001700020006060000280000419005000080079";
+    for puzzle in [
+        "530070000600195000098000060800060003400803001700020006060000280000419005000080079",
+        fixtures::X_WING_REPLAY,
+    ] {
+        check_complete_replay(puzzle);
+    }
+}
+
+fn check_complete_replay(puzzle: &str) {
     let initial: Board = puzzle.parse().unwrap();
     let mut session = Session::new(initial.clone());
     while let NextStep::Proposed(p) = session.next_step().unwrap() {

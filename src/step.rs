@@ -1,6 +1,6 @@
 use std::fmt;
 
-use crate::{Board, Cell, Change, ChangeError, Digit, StepId, Technique, Unit, Value};
+use crate::{Board, Cell, Change, ChangeError, Digit, StepId, Technique, Unit, UnitKind, Value};
 
 mod verify;
 
@@ -69,6 +69,15 @@ pub enum Step {
         cells: [Cell; 3],
         digits: [Digit; 3],
         targets: Vec<(Cell, Digit)>,
+    },
+    XWing {
+        /// Two rows (or columns) with exactly the same two possible positions.
+        bases: [Unit; 2],
+        /// Perpendicular lines through those four corners, in index order.
+        covers: [Unit; 2],
+        digit: Digit,
+        /// All remaining positions on the covers outside the bases.
+        targets: Vec<Cell>,
     },
 }
 
@@ -200,6 +209,18 @@ impl Step {
             } => {
                 support.restrict_positions(board, *unit, cells, digits);
             }
+            Self::XWing {
+                bases,
+                covers,
+                digit,
+                ..
+            } => {
+                for &base in bases {
+                    let cells = base.cells();
+                    let corners = covers.map(|cover| cells[cover.index()]);
+                    support.restrict_positions(board, base, &corners, &[*digit]);
+                }
+            }
         }
         support
     }
@@ -215,6 +236,7 @@ impl Step {
             Self::HiddenPair { .. } => Technique::HiddenPair,
             Self::NakedTriple { .. } => Technique::NakedTriple,
             Self::HiddenTriple { .. } => Technique::HiddenTriple,
+            Self::XWing { .. } => Technique::XWing,
         }
     }
 
@@ -224,16 +246,22 @@ impl Step {
 
     /// Unit to inspect first. A naked single only needs its own cell.
     pub fn focus_unit(&self) -> Option<Unit> {
+        self.focus_units().first().copied()
+    }
+
+    /// All units to outline before revealing the evidence.
+    pub fn focus_units(&self) -> &[Unit] {
         match self {
-            Self::NakedSingle { .. } => None,
+            Self::NakedSingle { .. } => &[],
             Self::FullHouse { unit, .. }
             | Self::HiddenSingle { unit, .. }
             | Self::NakedPair { unit, .. }
             | Self::HiddenPair { unit, .. }
             | Self::NakedTriple { unit, .. }
-            | Self::HiddenTriple { unit, .. } => Some(*unit),
-            Self::Pointing { block, .. } => Some(*block),
-            Self::Claiming { line, .. } => Some(*line),
+            | Self::HiddenTriple { unit, .. }
+            | Self::Pointing { block: unit, .. }
+            | Self::Claiming { line: unit, .. } => std::slice::from_ref(unit),
+            Self::XWing { bases, .. } => bases,
         }
     }
 
@@ -254,7 +282,9 @@ impl Step {
     /// Explicit logical exclusions only, grouped by cell in row-major order.
     pub fn eliminations(&self) -> Vec<(Cell, Digit)> {
         match self {
-            Self::Pointing { digit, targets, .. } | Self::Claiming { digit, targets, .. } => {
+            Self::Pointing { digit, targets, .. }
+            | Self::Claiming { digit, targets, .. }
+            | Self::XWing { digit, targets, .. } => {
                 targets.iter().map(|&cell| (cell, *digit)).collect()
             }
             Self::NakedPair { targets, .. }
@@ -286,6 +316,13 @@ impl Step {
             }
             Self::HiddenTriple { unit, .. } => {
                 format!("看看{unit}，哪三个数字的可放位置合起来只有三格？")
+            }
+            Self::XWing {
+                bases: [a, b],
+                digit,
+                ..
+            } => {
+                format!("看看{a}和{b}，数字 {digit} 的可放位置有什么共同点？")
             }
         }
     }
@@ -357,6 +394,21 @@ impl Step {
                 "{unit}的 {x}、{y}、{z} 只能放在 {} 这三格里。每个数都要占一格，所以这三格不能再填其他数字。",
                 coordinates(cells)
             ),
+            Self::XWing {
+                bases: [a, b],
+                covers: [x, y],
+                digit,
+                ..
+            } => {
+                let (base, cover) = if a.kind() == UnitKind::Row {
+                    ("行", "列")
+                } else {
+                    ("列", "行")
+                };
+                format!(
+                    "{a}和{b}各要放一个 {digit}，都只能选{x}或{y}。两个 {digit} 不能同{cover}，所以这两{cover}各有一个 {digit} 落在这两{base}内。"
+                )
+            }
         }
     }
 
@@ -365,7 +417,9 @@ impl Step {
             Self::FullHouse { cell, digit, .. }
             | Self::NakedSingle { cell, digit, .. }
             | Self::HiddenSingle { cell, digit, .. } => format!("在 {cell} 填入 {digit}"),
-            Self::Pointing { digit, targets, .. } | Self::Claiming { digit, targets, .. } => {
+            Self::Pointing { digit, targets, .. }
+            | Self::Claiming { digit, targets, .. }
+            | Self::XWing { digit, targets, .. } => {
                 format!("删除 {} 的候选 {digit}", coordinates(targets))
             }
             Self::NakedPair { targets, .. }

@@ -13,6 +13,7 @@ pub enum Technique {
     HiddenPair,
     NakedTriple,
     HiddenTriple,
+    XWing,
 }
 
 impl Technique {
@@ -27,6 +28,7 @@ impl Technique {
             Self::HiddenPair => "隐性数对",
             Self::NakedTriple => "显性三数组",
             Self::HiddenTriple => "隐性三数组",
+            Self::XWing => "X-Wing",
         }
     }
 }
@@ -42,6 +44,7 @@ pub struct Techniques {
     pub hidden_pair: bool,
     pub naked_triple: bool,
     pub hidden_triple: bool,
+    pub x_wing: bool,
 }
 
 impl Default for Techniques {
@@ -56,6 +59,7 @@ impl Default for Techniques {
             hidden_pair: true,
             naked_triple: true,
             hidden_triple: true,
+            x_wing: true,
         }
     }
 }
@@ -71,10 +75,11 @@ impl Techniques {
         hidden_pair: false,
         naked_triple: false,
         hidden_triple: false,
+        x_wing: false,
     };
 
     /// One order for the settings dialog, search and reporting.
-    pub fn options(&mut self) -> [(Technique, &mut bool); 9] {
+    pub fn options(&mut self) -> [(Technique, &mut bool); 10] {
         [
             (Technique::FullHouse, &mut self.full_house),
             (Technique::NakedSingle, &mut self.naked_single),
@@ -85,6 +90,7 @@ impl Techniques {
             (Technique::HiddenPair, &mut self.hidden_pair),
             (Technique::NakedTriple, &mut self.naked_triple),
             (Technique::HiddenTriple, &mut self.hidden_triple),
+            (Technique::XWing, &mut self.x_wing),
         ]
     }
 
@@ -105,6 +111,7 @@ impl Techniques {
             | Technique::HiddenPair
             | Technique::NakedTriple
             | Technique::HiddenTriple => subset(board, kind),
+            Technique::XWing => x_wing(board),
         })
     }
 }
@@ -364,4 +371,41 @@ fn match_subset<const N: usize>(
         digits,
         targets,
     })
+}
+
+fn x_wing(board: &Board) -> Option<Step> {
+    use UnitKind::{Column, Row};
+
+    // Compare complete position masks in base-pair order, then digit order.
+    for (base, cover) in [(Row, Column), (Column, Row)] {
+        let lines: [Unit; 9] = std::array::from_fn(|i| Unit::new(base, i).unwrap());
+        for (i, &first) in lines.iter().enumerate() {
+            for &second in &lines[i + 1..] {
+                for digit in board.missing(first).iter() {
+                    let mask = board.position_mask(first, digit);
+                    if mask.count_ones() != 2 || board.position_mask(second, digit) != mask {
+                        continue;
+                    }
+                    // With exactly two bits set, the lowest and highest bits are the covers.
+                    let covers = [mask.trailing_zeros(), mask.ilog2()]
+                        .map(|i| Unit::new(cover, i as usize).unwrap());
+                    let mut targets: Vec<_> = covers
+                        .into_iter()
+                        .flat_map(|line| board.positions(line, digit))
+                        .filter(|c| !c.units().contains(&first) && !c.units().contains(&second))
+                        .collect();
+                    if !targets.is_empty() {
+                        targets.sort_unstable();
+                        return Some(Step::XWing {
+                            bases: [first, second],
+                            covers,
+                            digit,
+                            targets,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    None
 }

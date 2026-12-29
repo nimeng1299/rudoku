@@ -49,7 +49,9 @@ pub struct Explanation<'a> {
 
 fn target(step: &Step) -> Cell {
     match step {
-        Step::Pointing { targets, .. } | Step::Claiming { targets, .. } => targets[0],
+        Step::Pointing { targets, .. }
+        | Step::Claiming { targets, .. }
+        | Step::XWing { targets, .. } => targets[0],
         Step::NakedPair { targets, .. }
         | Step::HiddenPair { targets, .. }
         | Step::NakedTriple { targets, .. }

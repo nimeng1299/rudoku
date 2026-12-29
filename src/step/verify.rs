@@ -101,6 +101,12 @@ impl Step {
                     matches!(self, Self::NakedTriple { .. }),
                 )?;
             }
+            Self::XWing {
+                bases,
+                covers,
+                digit,
+                targets,
+            } => verify_x_wing(board, *bases, *covers, *digit, targets)?,
         }
         if let Some((cell, digit, peers)) = self.placement() {
             if board.value(cell) != Value::Empty || !board.candidates(cell).contains(digit) {
@@ -114,6 +120,46 @@ impl Step {
         }
         Ok(())
     }
+}
+
+fn verify_x_wing(
+    board: &Board,
+    bases: [Unit; 2],
+    covers: [Unit; 2],
+    digit: Digit,
+    targets: &[Cell],
+) -> Result<(), StepError> {
+    use UnitKind::{Column, Row};
+
+    let ordered_pair = |[a, b]: [Unit; 2]| a.kind() == b.kind() && a.index() < b.index();
+    if !ordered_pair(bases)
+        || !ordered_pair(covers)
+        || !matches!(
+            (bases[0].kind(), covers[0].kind()),
+            (Row, Column) | (Column, Row)
+        )
+    {
+        return Err(InvalidEvidence);
+    }
+
+    // Check all 18 cells, including any additional position outside the rectangle.
+    let on_cover = |cell: Cell| cell.units().iter().any(|unit| covers.contains(unit));
+    for base in bases {
+        for cell in base.cells() {
+            if board.candidates(cell).contains(digit) != on_cover(cell) {
+                return Err(InvalidEvidence);
+            }
+        }
+    }
+    let affected = Cell::all().filter(|&cell| {
+        on_cover(cell)
+            && !cell.units().iter().any(|unit| bases.contains(unit))
+            && board.candidates(cell).contains(digit)
+    });
+    if targets.is_empty() || !affected.eq(targets.iter().copied()) {
+        return Err(InvalidEffects);
+    }
+    Ok(())
 }
 
 fn verify_subset<const N: usize>(

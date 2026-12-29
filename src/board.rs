@@ -92,19 +92,14 @@ impl Explanation<'_> {
             }
         };
         match self.step {
-            Step::Pointing {
-                digit,
-                positions,
-                targets,
-                ..
-            }
-            | Step::Claiming {
-                digit,
-                positions,
-                targets,
-                ..
-            } => {
-                if positions.contains(&cell) {
+            Step::Pointing { digit, targets, .. }
+            | Step::Claiming { digit, targets, .. }
+            | Step::XWing { digit, targets, .. } => {
+                // For locks and X-Wing every position on the source units is evidence.
+                let units = cell.units();
+                if self.before.candidates(cell).contains(*digit)
+                    && self.step.focus_units().iter().any(|u| units.contains(u))
+                {
                     circled = [*digit].into_iter().collect();
                 }
                 if conclusion && targets.contains(&cell) {
@@ -392,19 +387,20 @@ impl Grid {
             ..
         } = content
             && !exp.after
-            && let Some(unit) = exp.step.focus_unit()
         {
-            let cells = unit.cells();
-            let (left, top) = (axis(cells[0].col()) + 1.0, axis(cells[0].row()) + 1.0);
-            let (right, bottom) = (
-                axis(cells[8].col() + 1) - 1.0,
-                axis(cells[8].row() + 1) - 1.0,
-            );
-            for x in [left, right] {
-                p.line((x, top), (x, bottom), 3.0, GREEN);
-            }
-            for y in [top, bottom] {
-                p.line((left, y), (right, y), 3.0, GREEN);
+            for unit in exp.step.focus_units() {
+                let cells = unit.cells();
+                let (left, top) = (axis(cells[0].col()) + 1.0, axis(cells[0].row()) + 1.0);
+                let (right, bottom) = (
+                    axis(cells[8].col() + 1) - 1.0,
+                    axis(cells[8].row() + 1) - 1.0,
+                );
+                for x in [left, right] {
+                    p.line((x, top), (x, bottom), 3.0, GREEN);
+                }
+                for y in [top, bottom] {
+                    p.line((left, y), (right, y), 3.0, GREEN);
+                }
             }
         }
     }

@@ -65,6 +65,12 @@ impl Explanation<'_> {
                     write!(text, "{digit} 只能放在 {}。", list(cells)).unwrap();
                 }
             }
+            Step::XWing { bases, digit, .. } => {
+                for &base in bases {
+                    let cells = self.before.positions(base, *digit);
+                    write!(text, "{base}的 {digit} 只能放在 {}。", list(cells)).unwrap();
+                }
+            }
             Step::HiddenSingle { .. }
             | Step::Claiming { .. }
             | Step::NakedPair { .. }

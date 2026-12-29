@@ -316,6 +316,7 @@ fn technique_changes_navigation_and_restart_discard_old_previews() {
         "隐性数对",
         "显性三数组",
         "隐性三数组",
+        "X-Wing",
     ] {
         h.click(Role::Switch, name);
     }
@@ -423,7 +424,7 @@ fn scroll_back_to_the_first_of_many_steps_then_return_to_completion() {
 #[test]
 fn enabled_techniques_control_preview_stops_and_completion_counts() {
     let mut h = window(1040, 800, 1.0);
-    let all = "最后一格、唯一候选、唯一位置、宫内锁定、行列指向宫、显性数对、隐性数对、显性三数组、隐性三数组";
+    let all = "最后一格、唯一候选、唯一位置、宫内锁定、行列指向宫、显性数对、隐性数对、显性三数组、隐性三数组、X-Wing";
     paste(&mut h, &".".repeat(81));
     click(&mut h, "提示");
     assert!(has_text(&h, &format!("已检查的技巧为{all}")));
@@ -468,7 +469,7 @@ fn hidden_single_uses_a_unit_even_when_the_target_has_all_nine_candidates() {
 }
 
 #[test]
-fn claiming_and_subsets_show_exact_changes_and_replay_the_selected_target() {
+fn elimination_steps_show_exact_changes_and_replay_the_selected_target() {
     let mut h = window(1120, 900, 1.0);
     for (puzzle, name, evidence, effect, before, after) in [
         (
@@ -510,6 +511,22 @@ fn claiming_and_subsets_show_exact_changes_and_replay_the_selected_target() {
             "R9C2 从 {2、3、5、6、7、8} 变为 {3、6}",
             "R9C2，候选 2、3、5、6、7、8",
             "R9C2，候选 3、6",
+        ),
+        (
+            fixtures::X_WING_ROWS,
+            "X-Wing",
+            "第 3 行的 6 只能放在 R3C3、R3C8。第 5 行的 6 只能放在 R5C3、R5C8。",
+            "R2C3 从 {2、6、8} 变为 {2、8}，R4C8 从 {2、6} 变为 {2}",
+            "R2C3，候选 2、6、8",
+            "R2C3，候选 2、8",
+        ),
+        (
+            fixtures::X_WING_COLUMNS,
+            "X-Wing",
+            "第 4 列的 1 只能放在 R2C4、R5C4。第 9 列的 1 只能放在 R2C9、R5C9。",
+            "R2C8 从 {1、4、8} 变为 {4、8}，R5C2 从 {1、2} 变为 {2}",
+            "R2C8，候选 1、4、8",
+            "R2C8，候选 4、8",
         ),
     ] {
         paste(&mut h, puzzle);
@@ -589,6 +606,93 @@ fn subsets_mark_only_present_witnesses_then_strike_the_targets_with_notes_hidden
         }
         assert!(!candidate_marked(&h, target, removed, true));
     }
+}
+
+#[test]
+fn x_wing_reveals_four_corners_before_marking_either_target_with_notes_hidden() {
+    let mut h = window(1120, 900, 1.0);
+    h.click(Role::Switch, "显示候选");
+    for (puzzle, digit, hint, reason, corners, targets) in [
+        (
+            fixtures::X_WING_ROWS,
+            6,
+            "看看第 3 行和第 5 行",
+            "两个 6 不能同列",
+            [cell(2, 2), cell(2, 7), cell(4, 2), cell(4, 7)],
+            [cell(1, 2), cell(3, 7)],
+        ),
+        (
+            fixtures::X_WING_COLUMNS,
+            1,
+            "看看第 4 列和第 9 列",
+            "两个 1 不能同行",
+            [cell(1, 3), cell(1, 8), cell(4, 3), cell(4, 8)],
+            [cell(1, 7), cell(4, 1)],
+        ),
+    ] {
+        paste(&mut h, puzzle);
+        click(&mut h, "提示");
+        assert!(has_text(&h, hint));
+        assert!(!has_text(&h, reason));
+        for corner in corners {
+            assert!(!candidate_marked(&h, corner, digit, false));
+        }
+        click(&mut h, "展开证据");
+        assert!(has_text(&h, reason));
+        for (button, strike) in [("显示结论", false), ("应用本步", true)] {
+            for corner in corners {
+                assert!(candidate_marked(&h, corner, digit, false));
+                assert!(!candidate_marked(&h, corner, digit, true));
+            }
+            for target in targets {
+                assert_eq!(candidate_marked(&h, target, digit, true), strike);
+            }
+            click(&mut h, button);
+        }
+        assert_eq!(h.app.session.history().len(), 1);
+        click(&mut h, "候选来源");
+        click(&mut h, &format!("第 1 步删除了候选 {digit}"));
+        assert!(candidate_marked(&h, targets[1], digit, true));
+        click(&mut h, "查看执行后");
+        assert!(!candidate_marked(&h, targets[1], digit, true));
+        click(&mut h, "返回当前");
+        preview(&mut h);
+        assert!(has_text(&h, &format!("在 {} 填入 2", targets[1])));
+    }
+}
+
+#[test]
+fn enabling_x_wing_after_a_stall_completes_a_puzzle_and_counts_both_directions() {
+    let mut h = window(1120, 900, 1.0);
+    paste(&mut h, fixtures::X_WING_REPLAY);
+    click(&mut h, "技巧设置");
+    h.click(Role::Switch, "X-Wing");
+    click(&mut h, "完成");
+    apply(&mut h);
+    assert_eq!(
+        h.app.session.history()[0].step.kind(),
+        rudoku::Technique::HiddenPair
+    );
+    click(&mut h, "提示");
+    assert!(matches!(h.app.view, View::Stuck));
+    assert!(!has_text(&h, "X-Wing"));
+    click(&mut h, "技巧设置");
+    h.click(Role::Switch, "X-Wing");
+    click(&mut h, "完成");
+    for action in [
+        "删除 R3C9、R7C4 的候选 2",
+        "删除 R6C2、R6C7、R6C9、R7C5、R7C7 的候选 5",
+    ] {
+        preview(&mut h);
+        assert!(has_text(&h, action));
+        click(&mut h, "应用本步");
+    }
+    for _ in 0..36 {
+        apply(&mut h);
+    }
+    assert!(matches!(h.app.view, View::Complete));
+    assert!(has_text(&h, "X-Wing 2 步"));
+    assert_eq!(h.app.session.history().len(), 39);
 }
 
 #[test]
