@@ -74,6 +74,10 @@ impl Candidates {
         Self(self.0 & other.0)
     }
 
+    pub fn difference(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
+
     pub fn single(self) -> Option<Digit> {
         self.0
             .is_power_of_two()

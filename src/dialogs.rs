@@ -81,7 +81,7 @@ impl Rudoku {
             .children(|ui| self.sources(ui));
         ui.dialog("使用说明").title("Rudoku · 使用说明").children(|ui| {
             for line in [
-                "点击「分析」，从当前显示的盘面列出后续步骤，直到数独完成或没有可用的推理。再次分析会替换列表。",
+                "点击「分析」，第 1 步先完善候选数，补上缺少的候选，删除多余的候选。再从当前盘面逐步推理。再次分析会替换列表。",
                 "点击选格，按方向键移动。用小键盘填数、替换或删除会重算候选并清空推理列表。点放大镜查看候选来源。",
                 "点「填数模式」切换到「候选数模式」。选中空格后，点 1 至 9 添加或删除候选。冲突的候选会标红，仍可编辑。编辑候选不影响推理。",
                 "点击任一步查看依据，对照执行前后的盘面。绿色标记表示依据或待填格，删除线表示待删候选。隐藏候选时仍会显示本步涉及的数字。",
@@ -141,13 +141,13 @@ impl Rudoku {
                 ui.text(format_args!("分析前已填入 {digit}。"));
             }
             Value::Placed { digit, step } => {
-                let step = step - start;
+                let index = step - start;
                 if ui
-                    .button(format_args!("第 {step} 步填入了 {digit}"))
+                    .button(format_args!("第 {} 步填入了 {digit}", index + 1))
                     .outline()
                     .clicked()
                 {
-                    jump = Some(step);
+                    jump = Some(index);
                 }
             }
             Value::Empty => {
@@ -167,14 +167,14 @@ impl Rudoku {
                                     ui.text(format_args!("分析前已删除候选 {digit}")).muted();
                                     return;
                                 }
-                                let step = step - start;
+                                let index = step - start;
                                 if ui
-                                    .button(format_args!("第 {step} 步删除了候选 {digit}"))
+                                    .button(format_args!("第 {} 步删除了候选 {digit}", index + 1))
                                     .outline()
                                     .small()
                                     .clicked()
                                 {
-                                    jump = Some(step);
+                                    jump = Some(index);
                                 }
                             } else {
                                 ui.text("仍可填入");
@@ -184,8 +184,8 @@ impl Rudoku {
                 });
             }
         }
-        if let Some(step) = jump {
-            self.select(View::Step(usize::from(step) - 1));
+        if let Some(index) = jump {
+            self.select(View::Step(usize::from(index)));
             ui.close_dialog("候选来源");
         }
         if ui.button("关闭").outline().self_end().clicked() {

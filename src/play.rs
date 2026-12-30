@@ -1,5 +1,8 @@
 //! Analyze the displayed snapshot on request. Browsing never moves the session's cursor.
-use crate::Rudoku;
+use crate::{
+    Rudoku,
+    board::{CandidateCheck, CandidateEdits},
+};
 use rudoku::{
     Board, Cell, ChainLimit, Contradiction, Digit, NextStep, Session, Status, Step, StepError,
     StepId, Support, Techniques,
@@ -46,7 +49,7 @@ fn solve(session: &mut Session) -> Outcome {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum View {
     Initial,
-    // Zero-based record index, also the index of its pre-step snapshot.
+    // List index 0 checks notes. Later indices equal the one-based session step.
     Step(usize),
     End,
 }
@@ -71,6 +74,35 @@ fn target(step: &Step) -> Cell {
 }
 
 impl Rudoku {
+    pub fn step_count(&self) -> usize {
+        self.session.history().len() + usize::from(self.corrected_edits.is_some())
+    }
+
+    pub fn candidate_check(&self) -> CandidateCheck<'_> {
+        CandidateCheck {
+            board: self.analysis_start(),
+            edits: &self.candidate_edits,
+            show_candidates: self.show_candidates,
+            after: self.after,
+        }
+    }
+
+    fn past_candidate_check(&self) -> bool {
+        match self.view {
+            View::Initial => false,
+            View::Step(0) => self.after,
+            View::Step(_) | View::End => true,
+        }
+    }
+
+    pub fn visible_edits(&self) -> &[CandidateEdits; 81] {
+        if self.past_candidate_check() {
+            self.corrected_edits.as_ref().unwrap()
+        } else {
+            &self.candidate_edits
+        }
+    }
+
     pub fn analysis_start(&self) -> &Board {
         self.session.snapshot(0).unwrap()
     }
@@ -90,10 +122,10 @@ impl Rudoku {
 
     pub fn current_board(&self) -> &Board {
         match self.view {
-            View::Initial => self.analysis_start(),
+            View::Initial | View::Step(0) => self.analysis_start(),
             View::Step(index) => self
                 .session
-                .snapshot(index + usize::from(self.after))
+                .snapshot(index - 1 + usize::from(self.after))
                 .unwrap(),
             View::End => self.session.board(),
         }
@@ -103,9 +135,10 @@ impl Rudoku {
         let View::Step(index) = self.view else {
             return None;
         };
-        let record = &self.session.history()[index];
+        let record_index = index.checked_sub(1)?;
+        let record = &self.session.history()[record_index];
         Some(Explanation {
-            before: self.session.snapshot(index).unwrap(),
+            before: self.session.snapshot(record_index).unwrap(),
             start_step: self.analysis_start().step_count(),
             step: &record.step,
             support: &record.support,
@@ -124,13 +157,21 @@ impl Rudoku {
     fn reset_keypad(&mut self) {
         self.candidate_mode = false;
         self.candidate_edits.fill(Default::default());
+        if let Some(edits) = &mut self.corrected_edits {
+            edits.fill(Default::default());
+        }
     }
 
     pub fn edit_selected(&mut self, digit: Option<Digit>) {
         if self.candidate_mode {
             if self.current_board().value(self.selected).digit().is_none() {
                 let notes = self.board_content().candidates(self.selected);
-                self.candidate_edits[self.selected.index()].edit(notes, digit);
+                let edits = if self.past_candidate_check() {
+                    self.corrected_edits.as_mut().unwrap()
+                } else {
+                    &mut self.candidate_edits
+                };
+                edits[self.selected.index()].edit(notes, digit);
             }
             return;
         }
@@ -158,6 +199,11 @@ impl Rudoku {
     }
 
     pub fn prepare_analysis(&mut self, board: Board, techniques: Techniques) {
+        // Carry only the notes from the displayed side of the candidate check.
+        if self.past_candidate_check() {
+            self.candidate_edits = *self.visible_edits();
+        }
+        self.corrected_edits = None;
         // Keep conflicting notes in empty cells. Browsing a placement only hides its notes.
         for cell in Cell::all() {
             if board.value(cell).digit().is_some() {
@@ -175,6 +221,9 @@ impl Rudoku {
     pub fn analyze(&mut self) {
         // Keep placements and explicit candidate eliminations from the visible snapshot.
         self.prepare_analysis(self.current_board().clone(), self.session.techniques());
+        if self.analysis_start().filled_count() < 81 {
+            self.corrected_edits = Some([CandidateEdits::default(); 81]);
+        }
         self.outcome = solve(&mut self.session);
     }
 
@@ -190,7 +239,12 @@ impl Rudoku {
     pub fn select(&mut self, view: View) {
         self.selected = match view {
             View::Initial => Cell::default(),
-            View::Step(index) => target(&self.session.history()[index].step),
+            View::Step(0) => self
+                .candidate_check()
+                .changes()
+                .next()
+                .map_or(self.selected, |(cell, _, _)| cell),
+            View::Step(index) => target(&self.session.history()[index - 1].step),
             View::End => self.selected,
         };
         self.view = view;
@@ -203,12 +257,12 @@ impl Rudoku {
             View::Initial => None,
             View::Step(0) => Some(View::Initial),
             View::Step(index) => Some(View::Step(index - 1)),
-            View::End => self.session.history().len().checked_sub(1).map(View::Step),
+            View::End => self.step_count().checked_sub(1).map(View::Step),
         }
     }
 
     pub fn next(&self) -> Option<View> {
-        let count = self.session.history().len();
+        let count = self.step_count();
         match self.view {
             View::Initial => (count > 0).then_some(View::Step(0)),
             View::Step(index) if index + 1 < count => Some(View::Step(index + 1)),

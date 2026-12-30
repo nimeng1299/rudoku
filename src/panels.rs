@@ -1,3 +1,4 @@
+use crate::board::CandidateCheck;
 use crate::play::{Explanation, Outcome, View};
 use crate::{BLUE, GREEN, PALE_BLUE, RED, Rudoku, tag, technique_names};
 use cpui::{IconName as Icon, Sizing, Ui};
@@ -24,6 +25,44 @@ pub(super) fn list(items: impl IntoIterator<Item = impl Display>) -> String {
         .map(|item| item.to_string())
         .collect::<Vec<_>>()
         .join("、")
+}
+
+impl CandidateCheck<'_> {
+    fn show(self, ui: &mut Ui<'_>) {
+        let mut added = 0;
+        let mut removed = 0;
+        let mut details = String::new();
+        for (cell, add, remove) in self.changes() {
+            added += add.len();
+            removed += remove.len();
+            if !details.is_empty() {
+                details.push('\n');
+            }
+            if !add.is_empty() {
+                write!(details, "{cell} 补上候选 {}。", list(add.iter())).unwrap();
+            }
+            if !remove.is_empty() {
+                write!(details, "{cell} 删除候选 {}。", list(remove.iter())).unwrap();
+            }
+        }
+        let summary = match (added, removed) {
+            (0, 0) => "候选数已完整，无需修改。".to_owned(),
+            (0, _) => format!("删除 {removed} 个多余候选。"),
+            (_, 0) => format!("补上 {added} 个候选。"),
+            _ => format!("补上 {added} 个候选，删除 {removed} 个多余候选。"),
+        };
+        ui.text(summary).w_fill().font_semibold().text_color(BLUE);
+        ui.text("逐格核对候选，排除同行、同列、同宫已有的数字，以及此前推理已排除的数字。")
+            .w_fill()
+            .line_height(22);
+        if !details.is_empty() {
+            ui.text(details)
+                .w_fill()
+                .text_size(14)
+                .line_height(22)
+                .muted();
+        }
+    }
 }
 
 impl Explanation<'_> {
@@ -146,7 +185,7 @@ impl Explanation<'_> {
         for (cell, digit, step) in &support.exclusions {
             match step.saturating_sub(self.start_step) {
                 0 => write!(text, "分析前已删除 {cell} 的候选 {digit}。"),
-                n => write!(text, "第 {n} 步已删除 {cell} 的候选 {digit}。"),
+                n => write!(text, "第 {} 步已删除 {cell} 的候选 {digit}。", n + 1),
             }
             .unwrap();
         }
@@ -240,8 +279,8 @@ impl Explanation<'_> {
 
 impl Rudoku {
     pub(super) fn steps(&mut self, ui: &mut Ui<'_>, height: f32) {
-        let count = self.session.history().len();
-        // Short lists get a flexible gap so the keypad stays at the panel bottom.
+        let count = self.step_count();
+        // Let the summary use the remaining space when all rows fit.
         let rows = count as f32 * (ROW_HEIGHT + ROW_GAP);
         let short = rows <= height / 6.0;
         ui.column()
@@ -288,18 +327,16 @@ impl Rudoku {
                 ui.separator();
                 if let View::Step(index) = self.view {
                     self.step_detail(ui, index);
-                } else if short {
+                } else if count == 0 {
                     self.summary(ui);
+                    ui.spacer();
                 } else {
                     ui.scroll()
                         .fill()
-                        .max_h(104)
+                        .when(!short, |s| s.max_h(104))
                         .gap(8)
                         .scrollbar_gutter()
                         .children(|ui| self.summary(ui));
-                }
-                if short {
-                    ui.spacer();
                 }
                 ui.separator();
                 self.keypad(ui);
@@ -389,7 +426,7 @@ impl Rudoku {
             let filled = self.analysis_start().filled_count();
             ui.sidebar_item(&mut chosen, View::Initial, self.start_label())
                 .badge(format_args!("已填 {filled} 格"));
-            if history.is_empty() {
+            if self.step_count() == 0 {
                 return;
             }
             // Keep both endpoints accessible even for long solutions.
@@ -400,15 +437,21 @@ impl Rudoku {
                 .gap(ROW_GAP)
                 .scrollbar_gutter()
                 .children_with_response(|ui| {
-                    for (index, record) in history.iter().enumerate() {
+                    for index in 0..self.step_count() {
+                        let (action, badge) = if index == 0 {
+                            ("完善候选数".to_owned(), "候选检查")
+                        } else {
+                            let step = &history[index - 1].step;
+                            (step.action(), step.technique())
+                        };
                         ui.key(index, |ui| {
                             let item = ui
                                 .sidebar_item(
                                     &mut chosen,
                                     View::Step(index),
-                                    format_args!("{}.  {}", index + 1, record.step.action()),
+                                    format_args!("{}.  {action}", index + 1),
                                 )
-                                .badge(record.step.technique())
+                                .badge(badge)
                                 .response();
                             if reveal && self.view == View::Step(index) {
                                 ui.scroll_into_view(&item);
@@ -439,7 +482,12 @@ impl Rudoku {
         ui.row().w_fill().gap(8).children(|ui| {
             ui.heading(format_args!("第 {} 步", index + 1))
                 .text_size(17);
-            tag(ui, self.session.history()[index].step.technique());
+            let label = if index == 0 {
+                "完善候选数"
+            } else {
+                self.session.history()[index - 1].step.technique()
+            };
+            tag(ui, label);
             ui.spacer();
             let toggle = if self.after {
                 "查看执行前"
@@ -452,7 +500,11 @@ impl Rudoku {
         });
         ui.key(("detail", index), |ui| {
             ui.scroll().fill().gap(8).scrollbar_gutter().children(|ui| {
-                self.explanation().unwrap().show(ui);
+                if let Some(explanation) = self.explanation() {
+                    explanation.show(ui);
+                } else {
+                    self.candidate_check().show(ui);
+                }
             });
         });
     }
@@ -460,7 +512,7 @@ impl Rudoku {
     fn summary(&self, ui: &mut Ui<'_>) {
         match self.outcome {
             Outcome::Pending => {
-                ui.text("点击「分析」，从当前盘面生成推理步骤。")
+                ui.text("点击「分析」，先完善候选数，再逐步推理。")
                     .w_fill()
                     .muted()
                     .line_height(22);
@@ -475,7 +527,7 @@ impl Rudoku {
                         let count = history.iter().filter(|r| r.step.kind() == kind).count();
                         (count > 0).then(|| format!("{} {count} 步", kind.name()))
                     });
-                    ui.text(format_args!("{}。", list(counts)))
+                    ui.text(format_args!("完善候选数 1 步、{}。", list(counts)))
                         .muted()
                         .w_fill()
                         .line_height(22);

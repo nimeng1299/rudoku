@@ -21,6 +21,13 @@ fn click(h: &mut Harness<Rudoku>, name: &str) {
     h.click(Role::Button, name);
 }
 
+fn first_deduction(h: &mut Harness<Rudoku>) {
+    click(h, "下一步");
+    assert_eq!(h.app.view, View::Step(0));
+    click(h, "下一步");
+    assert_eq!(h.app.view, View::Step(1));
+}
+
 fn cell(row: usize, col: usize) -> Cell {
     Cell::new(row, col).unwrap()
 }
@@ -69,7 +76,7 @@ fn hiding_candidates_keeps_only_the_marks_for_the_selected_step() {
     assert_eq!(ink(&h, cell(0, 3)), 0);
     assert_eq!(ink(&h, TARGET), 0);
     assert_eq!(ink(&h, cell(2, 0)), 0);
-    click(&mut h, "下一步");
+    first_deduction(&mut h);
     assert!(ink(&h, cell(2, 0)) > 0);
     assert!(ink(&h, cell(2, 1)) > 0);
     assert!(ink(&h, TARGET) > 0);
@@ -308,7 +315,7 @@ fn candidate_edits_survive_switching_auto_display_without_changing_other_digits(
 }
 
 #[test]
-fn keypad_adds_and_removes_candidates_with_auto_display_off_without_changing_analysis() {
+fn candidate_check_completes_manual_notes_with_auto_display_off() {
     let mut h = window(1120, 900, 1.0);
     click_cell(&mut h, TARGET);
     let original = h.app.current_board().clone();
@@ -333,21 +340,104 @@ fn keypad_adds_and_removes_candidates_with_auto_display_off_without_changing_ana
     click(&mut h, "分析");
     assert_eq!(h.app.session.history().len(), 33);
     click(&mut h, "下一步");
+    click_cell(&mut h, TARGET);
+    assert_eq!(board_value(&h), "R3C7，候选 5");
+    assert!(has_text(&h, "R3C7 补上候选 3。"));
+    click(&mut h, "查看执行后");
+    assert_eq!(board_value(&h), "R3C7，候选 3、5");
+    assert!(candidate_marked(&h, TARGET, 3, false));
+    assert!(!candidate_marked(&h, TARGET, 5, false));
+    assert!(!h.app.show_candidates);
+    for c in Cell::all() {
+        assert_eq!(
+            h.app.board_content().candidates(c).visible,
+            original.candidates(c)
+        );
+    }
+    click(&mut h, "下一步");
     assert!(candidate_marked(&h, TARGET, 5, true));
     click(&mut h, "查看执行后");
-    assert!(candidate_is_red(&h, TARGET, 5));
-    assert!(!h.get(Role::Button, "5").node.is_disabled());
-    click(&mut h, "5");
     assert!(!candidate_visible(&h, TARGET, 5));
+    assert!(!h.get(Role::Button, "5").node.is_disabled());
     click(&mut h, "5");
     assert!(candidate_is_red(&h, TARGET, 5));
     click(&mut h, "查看执行前");
     assert_eq!(board_value(&h), "R3C7，候选 5");
     click(&mut h, "清空候选");
     assert!(!candidate_visible(&h, TARGET, 5));
-    assert_eq!(h.app.view, View::Step(0));
+    assert_eq!(h.app.view, View::Step(1));
     assert_eq!(h.app.session.history().len(), 33);
     assert_eq!(h.app.current_board(), &original);
+    h.key(Key::Escape);
+    click_cell(&mut h, TARGET);
+    assert_eq!(board_value(&h), "R3C7，候选 5");
+}
+
+#[test]
+fn candidate_check_fixes_missing_and_extra_notes_without_changing_solver_history() {
+    let mut h = window(1120, 900, 1.0);
+    click(&mut h, "填数模式");
+    click_cell(&mut h, cell(0, 6));
+    click(&mut h, "3");
+    click_cell(&mut h, TARGET);
+    click(&mut h, "5");
+    click(&mut h, "1");
+    let board = h.app.current_board().clone();
+    click(&mut h, "分析");
+    assert_eq!(board_value(&h), "R3C7，候选 1、3");
+    h.click(Role::Link, "1.  完善候选数");
+    assert_eq!(h.app.selected, cell(0, 6));
+    assert!(has_text(&h, "补上 2 个候选，删除 1 个多余候选"));
+    assert!(has_text(&h, "R1C7 补上候选 3。"));
+    assert!(has_text(&h, "R3C7 补上候选 5。R3C7 删除候选 1。"));
+    assert!(candidate_is_red(&h, TARGET, 1));
+    assert!(!candidate_visible(&h, TARGET, 5));
+    click(&mut h, "查看执行后");
+    assert_eq!(h.app.current_board(), &board);
+    assert!(candidate_marked(&h, cell(0, 6), 3, false));
+    assert!(candidate_marked(&h, TARGET, 5, false));
+    assert!(!candidate_visible(&h, TARGET, 1));
+    for c in Cell::all() {
+        assert_eq!(
+            h.app.board_content().candidates(c).visible,
+            board.candidates(c)
+        );
+    }
+    click(&mut h, "下一步");
+    assert_eq!(board_value(&h), "R3C7，候选 3、5");
+    assert!(candidate_marked(&h, TARGET, 5, true));
+    click(&mut h, "查看执行后");
+    assert_eq!(board_value(&h), "R3C7，候选 3");
+    assert_eq!(h.app.current_board().step_count(), 1);
+    click(&mut h, "上一步");
+    click_cell(&mut h, TARGET);
+    assert_eq!(board_value(&h), "R3C7，候选 1、3");
+    click(&mut h, "查看执行后");
+    click(&mut h, "分析");
+    assert_eq!(board_value(&h), "R3C7，候选 3、5");
+    click(&mut h, "下一步");
+    assert!(has_text(&h, "候选数已完整，无需修改"));
+}
+
+#[test]
+fn candidate_check_respects_previously_proven_eliminations_on_reanalysis() {
+    let mut h = window(1040, 800, 1.0);
+    click(&mut h, "分析");
+    first_deduction(&mut h);
+    click(&mut h, "查看执行后");
+    click(&mut h, "填数模式");
+    click(&mut h, "5");
+    click(&mut h, "3");
+    click(&mut h, "分析");
+    click(&mut h, "下一步");
+    assert_eq!(board_value(&h), "R3C7，候选 5");
+    assert!(has_text(&h, "R3C7 补上候选 3。R3C7 删除候选 5。"));
+    click(&mut h, "查看执行后");
+    assert_eq!(board_value(&h), "R3C7，候选 3");
+    click(&mut h, "下一步");
+    assert!(has_text(&h, "分析前已删除 R3C7 的候选 5"));
+    click(&mut h, "查看执行后");
+    assert_eq!(board_value(&h), "R3C7，推导数字 3");
 }
 
 #[test]
@@ -395,9 +485,12 @@ fn keypad_candidates_are_local_to_empty_cells_and_reset_with_the_puzzle() {
 fn keypad_edits_the_visible_step_and_discards_stale_deductions() {
     let mut h = window(920, 725, 1.0);
     click(&mut h, "分析");
-    h.click(Role::Link, "2.  在 R3C7 填入 3");
+    // At this height the placement is below the first two visible rows.
+    first_deduction(&mut h);
+    click(&mut h, "下一步");
     click(&mut h, "查看执行后");
     let visible = h.app.current_board().clone();
+    assert_eq!(visible.value(TARGET).digit(), Digit::new(3));
     let five = Digit::new(5).unwrap();
     assert_eq!(visible.excluded_by(TARGET, five), Some(1));
     click_cell(&mut h, cell(0, 0));
@@ -501,13 +594,14 @@ fn demo_lists_verified_steps_only_after_analysis() {
     assert_eq!(h.app.session.board().filled_count(), 81);
     let records = h.app.session.history();
     assert_eq!(records.len(), 33);
-    assert!(has_text(&h, "共 33 步"));
+    assert!(has_text(&h, "共 34 步"));
     let links = h.all(Role::Link);
-    assert_eq!(links.len(), records.len() + 2);
+    assert_eq!(links.len(), records.len() + 3);
     assert_eq!(links[0].name(), Some("初始盘面"));
+    assert_eq!(links[1].name(), Some("1.  完善候选数"));
     for (i, record) in records.iter().enumerate() {
-        let label = format!("{}.  {}", i + 1, record.step.action());
-        assert_eq!(links[i + 1].name(), Some(label.as_str()));
+        let label = format!("{}.  {}", i + 2, record.step.action());
+        assert_eq!(links[i + 2].name(), Some(label.as_str()));
         record
             .step
             .verify(h.app.session.snapshot(i).unwrap())
@@ -525,6 +619,11 @@ fn navigation_and_comparison_preserve_the_complete_line() {
     let history = h.app.session.history().to_vec();
     assert!(h.get(Role::Button, "上一步").node.is_disabled());
     click(&mut h, "下一步");
+    assert!(has_text(&h, "候选数已完整，无需修改"));
+    assert!(has_text(&h, "步骤 1 / 34"));
+    click(&mut h, "查看执行后");
+    assert_eq!(h.app.current_board(), &initial);
+    click(&mut h, "下一步");
     assert_eq!(h.app.current_board(), &initial);
     assert!(has_text(&h, "R3C1、R3C2"));
     assert!(has_text(&h, "R2C4 已有 5"));
@@ -540,10 +639,12 @@ fn navigation_and_comparison_preserve_the_complete_line() {
     assert_eq!(middle.excluded_by(TARGET, Digit::new(5).unwrap()), Some(1));
     click(&mut h, "下一步");
     assert_eq!(h.app.current_board(), &middle);
-    assert!(has_text(&h, "第 1 步已删除 R3C7 的候选 5"));
+    assert!(has_text(&h, "第 2 步已删除 R3C7 的候选 5"));
     assert!(has_text(&h, "R1C7、R2C7、R3C1 同步删除候选 3，共 3 处"));
     click(&mut h, "查看执行后");
     assert_eq!(board_value(&h), "R3C7，推导数字 3");
+    click(&mut h, "上一步");
+    assert_eq!(h.app.view, View::Step(1));
     click(&mut h, "上一步");
     assert_eq!(h.app.view, View::Step(0));
     assert_eq!(h.app.current_board(), &initial);
@@ -557,23 +658,23 @@ fn reanalysis_starts_at_the_displayed_snapshot_and_renumbers_sources() {
     let mut h = window(1040, 800, 1.0);
     click(&mut h, "分析");
     let history = h.app.session.history().to_vec();
-    h.click(Role::Link, "2.  在 R3C7 填入 3");
+    h.click(Role::Link, "3.  在 R3C7 填入 3");
     // Before the placement, the previous elimination must still hold.
     click(&mut h, "分析");
     assert_eq!(h.app.view, View::Initial);
     assert_eq!(h.app.current_board(), &history[0].after);
     assert_eq!(h.app.session.history(), &history[1..]);
     assert_eq!(board_value(&h), "R3C7，候选 3");
-    assert!(has_text(&h, "共 32 步"));
+    assert!(has_text(&h, "共 33 步"));
     click(&mut h, "候选来源");
     assert!(has_text(&h, "分析前已删除候选 5"));
     click(&mut h, "关闭");
-    h.click(Role::Link, "1.  在 R3C7 填入 3");
+    h.click(Role::Link, "2.  在 R3C7 填入 3");
     assert!(has_text(&h, "分析前已删除 R3C7 的候选 5"));
     click(&mut h, "查看执行后");
     click(&mut h, "候选来源");
-    click(&mut h, "第 1 步填入了 3");
-    assert_eq!(h.app.view, View::Step(0));
+    click(&mut h, "第 2 步填入了 3");
+    assert_eq!(h.app.view, View::Step(1));
 
     click(&mut h, "查看执行后");
     click(&mut h, "分析");
@@ -605,7 +706,7 @@ fn reanalysis_starts_at_the_displayed_snapshot_and_renumbers_sources() {
 fn changing_techniques_keeps_the_visible_eliminations_for_the_next_analysis() {
     let mut h = window(1040, 800, 1.0);
     click(&mut h, "分析");
-    click(&mut h, "下一步");
+    first_deduction(&mut h);
     click(&mut h, "查看执行后");
     let visible = h.app.current_board().clone();
     click(&mut h, "技巧设置");
@@ -615,7 +716,7 @@ fn changing_techniques_keeps_the_visible_eliminations_for_the_next_analysis() {
     assert_eq!(h.app.current_board(), &visible);
     click(&mut h, "分析");
     assert_eq!(h.app.analysis_start(), &visible);
-    h.click(Role::Link, "1.  在 R3C7 填入 3");
+    h.click(Role::Link, "2.  在 R3C7 填入 3");
     assert_eq!(h.app.current_board(), &visible);
 }
 
@@ -624,13 +725,13 @@ fn candidate_sources_jump_to_the_step_behind_a_deletion_or_placement() {
     let mut h = window(1040, 800, 1.0);
     click(&mut h, "分析");
     let history = h.app.session.history().to_vec();
-    h.click(Role::Link, "1.  删除 R3C7 的候选 5");
+    h.click(Role::Link, "2.  删除 R3C7 的候选 5");
     click(&mut h, "查看执行后");
     click(&mut h, "候选来源");
-    click(&mut h, "第 1 步删除了候选 5");
+    click(&mut h, "第 2 步删除了候选 5");
     assert_eq!(board_value(&h), "R3C7，候选 3、5");
     assert!(has_text(&h, "R2C4 已有 5"));
-    h.click(Role::Link, "2.  在 R3C7 填入 3");
+    h.click(Role::Link, "3.  在 R3C7 填入 3");
     assert_eq!(board_value(&h), "R3C7，候选 3");
     assert!(has_text(&h, "共 3 处"));
     click(&mut h, "查看执行后");
@@ -643,8 +744,8 @@ fn candidate_sources_jump_to_the_step_behind_a_deletion_or_placement() {
     h.click(Role::Link, "结束盘面");
     assert_eq!(h.app.current_board(), &history.last().unwrap().after);
     click(&mut h, "候选来源");
-    click(&mut h, "第 2 步填入了 3");
-    assert_eq!(h.app.view, View::Step(1));
+    click(&mut h, "第 3 步填入了 3");
+    assert_eq!(h.app.view, View::Step(2));
     assert_eq!(h.app.current_board(), &history[0].after);
     assert_eq!(h.app.session.history(), history);
     h.key(Key::Escape);
@@ -655,7 +756,7 @@ fn candidate_sources_jump_to_the_step_behind_a_deletion_or_placement() {
 fn invalid_paste_preserves_progress_and_valid_import_starts_a_new_puzzle() {
     let mut h = window(1040, 800, 1.0);
     click(&mut h, "分析");
-    click(&mut h, "下一步");
+    first_deduction(&mut h);
     click(&mut h, "查看执行后");
     let history = h.app.session.history().to_vec();
     for (bad, message) in [
@@ -669,7 +770,7 @@ fn invalid_paste_preserves_progress_and_valid_import_starts_a_new_puzzle() {
         assert_eq!(h.app.pasted, bad);
         h.key(Key::Escape);
         assert_eq!(h.app.session.history(), history);
-        assert_eq!(h.app.view, View::Step(0));
+        assert_eq!(h.app.view, View::Step(1));
         assert!(h.app.after);
     }
     let puzzle = format!("{}\n{}", "123......", ".........\n".repeat(8));
@@ -754,7 +855,7 @@ fn technique_changes_wait_for_analysis_and_restart_preserves_the_list_from_given
     click(&mut h, "分析");
     let history = h.app.session.history().to_vec();
     assert!(history.len() >= 2);
-    click(&mut h, "下一步");
+    first_deduction(&mut h);
     click(&mut h, "下一步");
     assert_eq!(h.app.current_board(), &history[0].after);
     click(&mut h, "重新开始");
@@ -770,8 +871,13 @@ fn technique_changes_wait_for_analysis_and_restart_preserves_the_list_from_given
 fn complete_contradictory_and_empty_puzzles_have_distinct_stops() {
     let mut h = window(1040, 800, 1.0);
     paste_and_analyze(&mut h, &".".repeat(81));
-    assert!(h.get(Role::Button, "下一步").node.is_disabled());
+    assert!(has_text(&h, "共 1 步"));
     assert!(has_text(&h, "目前启用的技巧找不到下一步"));
+    click(&mut h, "下一步");
+    assert_eq!(h.app.view, View::Step(0));
+    click(&mut h, "下一步");
+    assert_eq!(h.app.view, View::End);
+    assert!(h.get(Role::Button, "下一步").node.is_disabled());
     paste_and_analyze(&mut h, &format!("12345678.........9{}", ".".repeat(63)));
     assert!(has_text(&h, "R1C9 没有可用候选"));
     assert!(h.find(Role::Button, "提示").is_none());
@@ -813,6 +919,29 @@ fn rejected_placement_keeps_the_last_trusted_board() {
 }
 
 #[test]
+fn candidate_check_is_usable_when_no_deduction_fits_in_a_small_window() {
+    let mut h = window(1040, 800, 1.0);
+    h.click(Role::Switch, "显示候选");
+    paste_and_analyze(&mut h, &".".repeat(81));
+    h.resize(440, 560);
+    h.scroll_at((220.0, 400.0), 0.0, 1400.0);
+    h.settle();
+    for name in ["填数模式", "删除"] {
+        let button = h.get(Role::Button, name).rect();
+        assert!(button.y + button.h <= 560.0 - FOOTER, "{button:?}");
+    }
+    h.click(Role::Link, "1.  完善候选数");
+    assert!(has_text(&h, "补上 729 个候选"));
+    click(&mut h, "查看执行后");
+    assert_eq!(
+        h.app.board_content().candidates(cell(8, 8)).visible.len(),
+        9
+    );
+    h.click(Role::Link, "结束盘面");
+    assert_eq!(h.app.outcome, Outcome::Stuck);
+}
+
+#[test]
 fn narrow_layout_scrolls_to_the_list_and_comparison() {
     let mut h = window(440, 560, 1.0);
     let board = h.get(Role::Image, "数独棋盘").rect();
@@ -822,7 +951,7 @@ fn narrow_layout_scrolls_to_the_list_and_comparison() {
     click(&mut h, "分析");
     h.scroll_at((220.0, 280.0), 0.0, 1400.0);
     h.settle();
-    h.click(Role::Link, "1.  删除 R3C7 的候选 5");
+    h.click(Role::Link, "1.  完善候选数");
     for label in ["查看执行后", "查看执行前"] {
         let (_, y) = h.get(Role::Button, label).center();
         assert!((HEADER..560.0 - FOOTER).contains(&y), "{y}");
@@ -839,8 +968,8 @@ fn scrolling_to_the_last_step_and_back_keeps_both_endpoints_reachable() {
     let mut h = window(960, 725, 1.0);
     click(&mut h, "分析");
     let last = h.app.session.history().last().unwrap();
-    let name = format!("33.  {}", last.step.action());
-    let first = "1.  删除 R3C7 的候选 5";
+    let name = format!("34.  {}", last.step.action());
+    let first = "1.  完善候选数";
     let pos = h.get(Role::Link, first).center();
     h.scroll_at(pos, 0.0, 1800.0);
     h.settle();
@@ -852,7 +981,7 @@ fn scrolling_to_the_last_step_and_back_keeps_both_endpoints_reachable() {
     assert_eq!(h.app.view, View::End);
     assert!(h.get(Role::Button, "下一步").node.is_disabled());
     click(&mut h, "上一步");
-    assert_eq!(h.app.view, View::Step(32));
+    assert_eq!(h.app.view, View::Step(33));
     h.click(Role::Link, "初始盘面");
     h.click(Role::Link, first);
     assert_eq!(h.app.view, View::Step(0));
@@ -863,9 +992,11 @@ fn next_step_keeps_each_row_in_view_until_the_end() {
     let mut h = window(960, 725, 1.0);
     click(&mut h, "分析");
     let steps = h.app.session.history().to_vec();
+    click(&mut h, "下一步");
+    assert_eq!(h.app.view, View::Step(0));
     for (index, record) in steps.iter().enumerate() {
         click(&mut h, "下一步");
-        assert_eq!(h.app.view, View::Step(index));
+        assert_eq!(h.app.view, View::Step(index + 1));
         assert_eq!(
             h.app.current_board(),
             h.app.session.snapshot(index).unwrap()
@@ -873,7 +1004,7 @@ fn next_step_keeps_each_row_in_view_until_the_end() {
         let row = h
             .get(
                 Role::Link,
-                &format!("{}.  {}", index + 1, record.step.action()),
+                &format!("{}.  {}", index + 2, record.step.action()),
             )
             .rect();
         let start = h.get(Role::Link, "初始盘面").rect();
@@ -895,7 +1026,7 @@ fn next_step_keeps_each_row_in_view_until_the_end() {
 fn long_chain_explanation_scrolls_to_the_effects_independently() {
     let mut h = window(960, 725, 1.0);
     paste_and_analyze(&mut h, fixtures::XY_CHAIN);
-    click(&mut h, "下一步");
+    first_deduction(&mut h);
     let effect = |h: &Harness<Rudoku>| {
         h.all(Role::Label)
             .into_iter()
@@ -911,7 +1042,7 @@ fn long_chain_explanation_scrolls_to_the_effects_independently() {
     let after = effect(&h);
     assert!(after.y < before.y && after.y + after.h < 725.0 - FOOTER);
     assert_eq!(first, h.get(Role::Link, "初始盘面").rect());
-    assert_eq!(h.app.view, View::Step(0));
+    assert_eq!(h.app.view, View::Step(1));
 }
 
 #[test]
@@ -947,7 +1078,7 @@ fn hidden_single_uses_a_unit_even_when_the_target_has_all_nine_candidates() {
         &mut h,
         "000000000000700000000000700070000000000000000000000000007000000000000000000000000",
     );
-    click(&mut h, "下一步");
+    first_deduction(&mut h);
     assert!(has_text(&h, "只有 R1C1 能放"));
     assert!(has_text(&h, "R2C4 已有 7"));
     assert_eq!(h.app.current_board().candidates(cell(0, 0)).len(), 9);
@@ -1043,7 +1174,7 @@ fn elimination_steps_show_exact_changes_and_replay_the_selected_target() {
     ] {
         paste_and_analyze(&mut h, puzzle);
         let action = h.app.session.history()[0].step.action();
-        h.click(Role::Link, &format!("1.  {action}"));
+        h.click(Role::Link, &format!("2.  {action}"));
         assert_eq!(board_value(&h), before);
         assert!(has_text(&h, name));
         assert!(has_text(&h, evidence));
@@ -1106,7 +1237,7 @@ fn subsets_mark_only_present_witnesses_and_strike_the_targets_with_notes_hidden(
     ] {
         paste_and_analyze(&mut h, puzzle);
         assert!(!candidate_marked(&h, witness, digits[0], false));
-        click(&mut h, "下一步");
+        first_deduction(&mut h);
         for digit in digits {
             assert!(candidate_marked(&h, witness, digit, false));
         }
@@ -1145,7 +1276,7 @@ fn x_wing_marks_four_corners_and_both_targets_with_notes_hidden() {
         for corner in corners {
             assert!(!candidate_marked(&h, corner, digit, false));
         }
-        click(&mut h, "下一步");
+        first_deduction(&mut h);
         assert!(has_text(&h, reason));
         for corner in corners {
             assert!(candidate_marked(&h, corner, digit, false));
@@ -1156,7 +1287,7 @@ fn x_wing_marks_four_corners_and_both_targets_with_notes_hidden() {
         }
         click(&mut h, "查看执行后");
         click(&mut h, "候选来源");
-        click(&mut h, &format!("第 1 步删除了候选 {digit}"));
+        click(&mut h, &format!("第 2 步删除了候选 {digit}"));
         assert!(candidate_marked(&h, targets[1], digit, true));
         click(&mut h, "查看执行后");
         assert!(!candidate_marked(&h, targets[1], digit, true));
@@ -1186,7 +1317,7 @@ fn enabling_x_wing_after_a_stall_completes_a_puzzle_and_counts_both_directions()
     h.click(Role::Switch, "X-Wing");
     click(&mut h, "完成");
     click(&mut h, "分析");
-    click(&mut h, "下一步");
+    first_deduction(&mut h);
     for action in [
         "删除 R3C9、R7C4 的候选 2",
         "删除 R6C2、R6C7、R6C9、R7C5、R7C7 的候选 5",
@@ -1208,7 +1339,7 @@ fn xy_wing_shows_both_sight_lines_and_strikes() {
     h.click(Role::Switch, "显示候选");
     let pivot = cell(3, 3);
     assert!(!candidate_marked(&h, pivot, 7, false));
-    click(&mut h, "下一步");
+    first_deduction(&mut h);
     assert!(has_text(&h, "两翼至少有一格是 5"));
     let sight = "R7C5 与 R7C4 同在第 7 行，与 R5C5 同在第 5 列";
     for (witness, digits) in [(pivot, [7, 8]), (cell(6, 3), [5, 7]), (cell(4, 4), [5, 8])] {
@@ -1251,7 +1382,7 @@ fn coloring_marks_both_groups_for_wrap_and_trap() {
         paste_and_analyze(&mut h, puzzle);
         assert!(!has_text(&h, reason));
         assert!(!candidate_has_color(&h, square, digit, purple));
-        click(&mut h, "下一步");
+        first_deduction(&mut h);
         assert!(has_text(&h, reason));
         assert!(candidate_marked(&h, circle, digit, false));
         assert!(candidate_has_color(&h, square, digit, purple));
@@ -1265,7 +1396,7 @@ fn coloring_marks_both_groups_for_wrap_and_trap() {
         }
         click(&mut h, "查看执行后");
         click(&mut h, "候选来源");
-        click(&mut h, &format!("第 1 步删除了候选 {digit}"));
+        click(&mut h, &format!("第 2 步删除了候选 {digit}"));
         assert!(has_text(&h, reason));
         assert!(candidate_marked(&h, target, digit, true));
         click(&mut h, "查看执行后");
@@ -1289,9 +1420,9 @@ fn enabling_coloring_breaks_a_stall_and_preserves_the_source_for_xy_wing() {
     h.click(Role::Switch, "简单着色");
     click(&mut h, "完成");
     click(&mut h, "分析");
+    first_deduction(&mut h);
     click(&mut h, "下一步");
-    click(&mut h, "下一步");
-    assert!(has_text(&h, "第 1 步已删除 R9C5 的候选 5"));
+    assert!(has_text(&h, "第 2 步已删除 R9C5 的候选 5"));
     assert!(has_text(&h, "删除 R7C2、R9C4 的候选 5"));
     h.click(Role::Link, "结束盘面");
     assert_eq!(h.app.outcome, Outcome::Complete);
@@ -1333,7 +1464,7 @@ fn chain_step_links_both_endpoints_and_strikes_only_common_targets() {
         paste_and_analyze(&mut h, puzzle);
         assert!(!has_text(&h, strong));
         assert!(!candidate_has_color(&h, start, digit, purple));
-        click(&mut h, "下一步");
+        first_deduction(&mut h);
         assert!(has_text(&h, strong) && has_text(&h, weak));
         assert!(has_text(&h, "方框端点"));
         assert!(candidate_has_color(&h, start, digit, purple));
@@ -1348,7 +1479,7 @@ fn chain_step_links_both_endpoints_and_strikes_only_common_targets() {
         click(&mut h, "查看执行后");
         assert_eq!(h.app.selected, target);
         click(&mut h, "候选来源");
-        click(&mut h, &format!("第 1 步删除了候选 {digit}"));
+        click(&mut h, &format!("第 2 步删除了候选 {digit}"));
         assert!(has_text(&h, strong));
         assert!(has_text(&h, "检查上限 9 段"));
         assert!(candidate_has_color(&h, end, digit, purple));
@@ -1368,7 +1499,7 @@ fn chain_limit_reports_scope_and_replaces_the_full_line() {
     assert!(h.get(Role::Button, "加长").node.is_disabled());
     click(&mut h, "完成");
     click(&mut h, "分析");
-    click(&mut h, "下一步");
+    first_deduction(&mut h);
     assert_eq!(h.app.session.history().len(), 1);
     assert_eq!(h.app.outcome, Outcome::Stuck);
     assert!(has_text(&h, "本链 11 段，检查上限 11 段"));
@@ -1407,7 +1538,7 @@ fn enabled_techniques_fit_the_status_bar_at_compact_and_full_widths() {
             .find(|n| n.name().is_some_and(|s| s.starts_with("启用技巧")))
             .unwrap();
         let rect = status.rect();
-        let progress = h.get(Role::Label, "步骤 0 / 33").rect();
+        let progress = h.get(Role::Label, "步骤 0 / 34").rect();
         assert!(
             rect.x >= progress.x + progress.w
                 && rect.x + rect.w <= width as f32
@@ -1445,7 +1576,7 @@ fn several_eliminations_per_cell_are_grouped_into_one_step() {
     h.click(Role::Switch, "显性数对");
     click(&mut h, "完成");
     click(&mut h, "分析");
-    click(&mut h, "下一步");
+    first_deduction(&mut h);
     for target in ["R8C7", "R8C9"] {
         assert!(has_text(&h, &format!("{target} 的候选 2、7")));
         assert!(has_text(

@@ -57,6 +57,8 @@ struct Rudoku {
     show_candidates: bool,
     candidate_mode: bool,
     candidate_edits: [board::CandidateEdits; 81],
+    // Edits made after the candidate check must not overwrite the original notes.
+    corrected_edits: Option<[board::CandidateEdits; 81]>,
     sample: bool,
     original: [Option<Digit>; 81],
     session: Session,
@@ -77,6 +79,7 @@ impl Default for Rudoku {
             show_candidates: true,
             candidate_mode: false,
             candidate_edits: [board::CandidateEdits::default(); 81],
+            corrected_edits: None,
             sample: true,
             original: board.givens(),
             session: Session::new(board),
@@ -200,7 +203,8 @@ impl Rudoku {
             board: self.current_board(),
             show_candidates: self.show_candidates,
             candidate_mode: self.candidate_mode,
-            candidate_edits: &self.candidate_edits,
+            candidate_edits: self.visible_edits(),
+            check: (self.view == View::Step(0)).then(|| self.candidate_check()),
             explanation: self.explanation(),
             conflict: match self.outcome {
                 Outcome::Conflict(reason) => Some(reason),
@@ -301,7 +305,7 @@ impl Rudoku {
             .text_size(13)
             .muted()
             .children(|ui| {
-                let count = self.session.history().len();
+                let count = self.step_count();
                 let (label, number) = match self.view {
                     View::Initial if count > 0 => (self.start_label(), 0),
                     View::Step(index) => (if self.after { "执行后" } else { "执行前" }, index + 1),

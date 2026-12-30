@@ -55,6 +55,12 @@ pub struct CellCandidates {
 }
 
 impl CandidateEdits {
+    fn visible(self, automatic: Candidates) -> Candidates {
+        Digit::all()
+            .filter(|&d| self.0[d.index()].unwrap_or(automatic.contains(d)))
+            .collect()
+    }
+
     pub fn edit(&mut self, notes: CellCandidates, digit: Option<Digit>) {
         for d in Digit::all() {
             let show = match digit {
@@ -68,6 +74,56 @@ impl CandidateEdits {
     }
 }
 
+/// Compare the starting notes with the effective candidates, including prior deductions.
+#[derive(Clone, Copy)]
+pub struct CandidateCheck<'a> {
+    pub board: &'a Board,
+    pub edits: &'a [CandidateEdits; 81],
+    pub show_candidates: bool,
+    pub after: bool,
+}
+
+impl CandidateCheck<'_> {
+    fn changes_at(self, cell: Cell) -> (Candidates, Candidates) {
+        let valid = self.board.candidates(cell);
+        let automatic = if self.show_candidates {
+            valid
+        } else {
+            Candidates::EMPTY
+        };
+        let before = self.edits[cell.index()].visible(automatic);
+        (valid.difference(before), before.difference(valid))
+    }
+
+    pub fn changes(self) -> impl Iterator<Item = (Cell, Candidates, Candidates)> {
+        Cell::all().filter_map(move |cell| {
+            let (add, remove) = self.changes_at(cell);
+            (!add.is_empty() || !remove.is_empty()).then_some((cell, add, remove))
+        })
+    }
+
+    fn mark(self, cell: Cell) -> Mark {
+        let (add, remove) = self.changes_at(cell);
+        if self.after && !add.is_empty() {
+            Mark::Notes {
+                highlighted: add,
+                square: None,
+                removed: Candidates::EMPTY,
+            }
+        } else if !self.after && !remove.is_empty() {
+            Mark::Notes {
+                highlighted: Candidates::EMPTY,
+                square: None,
+                removed: remove,
+            }
+        } else if !add.is_empty() || !remove.is_empty() {
+            Mark::Changed
+        } else {
+            Mark::None
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum Content<'a> {
     Puzzle {
@@ -75,6 +131,7 @@ pub enum Content<'a> {
         show_candidates: bool,
         candidate_mode: bool,
         candidate_edits: &'a [CandidateEdits; 81],
+        check: Option<CandidateCheck<'a>>,
         explanation: Option<Explanation<'a>>,
         conflict: Option<Contradiction>,
     },
@@ -279,6 +336,7 @@ impl Content<'_> {
             board,
             show_candidates,
             candidate_edits,
+            check,
             ..
         } = self
         else {
@@ -289,13 +347,16 @@ impl Content<'_> {
             };
         };
         let available = board.candidates(cell);
-        let automatic = mark.automatic_candidates(available, show_candidates);
+        // The entire candidate set is evidence for the result of step one.
+        let automatic = match check {
+            Some(check) if check.after => available,
+            Some(_) if !show_candidates => Candidates::EMPTY,
+            _ => mark.automatic_candidates(available, show_candidates),
+        };
         let edits = candidate_edits[cell.index()];
         // Manual notes can conflict with the current snapshot, even if it has no legal moves.
         let visible = if board.value(cell) == Value::Empty {
-            Digit::all()
-                .filter(|&d| edits.0[d.index()].unwrap_or(automatic.contains(d)))
-                .collect()
+            edits.visible(automatic)
         } else {
             Candidates::EMPTY
         };
@@ -308,6 +369,9 @@ impl Content<'_> {
 
     fn mark(self, cell: Cell) -> Mark {
         match self {
+            Self::Puzzle {
+                check: Some(check), ..
+            } => check.mark(cell),
             Self::Puzzle {
                 explanation: Some(explanation),
                 ..
@@ -716,6 +780,14 @@ fn centered(p: &mut Painter<'_>, font: Font, (x, y): (f32, f32), text: &str, col
 
 pub fn legend(ui: &mut Ui<'_>, content: Content<'_>) {
     let items = match content {
+        Content::Puzzle {
+            check: Some(check), ..
+        } if check.after => [("已校正", GREEN), ("题面数字", INK), ("选中格", PALE_BLUE)],
+        Content::Puzzle { check: Some(_), .. } => [
+            ("缺少候选", GREEN),
+            ("待删候选", RED),
+            ("选中格", PALE_BLUE),
+        ],
         Content::Puzzle {
             conflict: Some(_), ..
         } => [("局部矛盾", RED), ("题面数字", INK), ("选中格", PALE_BLUE)],
