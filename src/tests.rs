@@ -139,6 +139,73 @@ fn board_focus_controls_keyboard_selection() {
     assert_eq!(h.app.current_board().step_count(), 0);
 }
 
+#[test]
+fn keyboard_digits_edit_and_clear_the_selected_cell() {
+    let mut h = window(1040, 800, 1.0);
+    let original = h.app.current_board().clone();
+    click(&mut h, "分析");
+    click_cell(&mut h, TARGET);
+    h.shortcut(Shortcut::new('3'));
+    assert_eq!(h.app.current_board().value(TARGET).digit(), Digit::new(3));
+    assert_pending(&h);
+    h.shortcut(Shortcut::new('5'));
+    assert_eq!(h.app.current_board().value(TARGET).digit(), Digit::new(5));
+    h.shortcut(Shortcut::new('0'));
+    assert_eq!(h.app.current_board(), &original);
+
+    h.key(Key::Up);
+    let above = cell(1, 6);
+    assert_eq!(h.app.selected, above);
+    for key in [Key::Backspace, Key::Delete] {
+        h.type_text("9");
+        assert_eq!(h.app.current_board().value(above).digit(), Digit::new(9));
+        h.key(key);
+        assert_eq!(h.app.current_board(), &original);
+    }
+}
+
+#[test]
+fn keyboard_and_screen_keypad_share_candidate_mode_and_focus() {
+    let mut h = window(1040, 800, 1.0);
+    click(&mut h, "分析");
+    let original = h.app.current_board().clone();
+    click_cell(&mut h, TARGET);
+    click(&mut h, "填数模式");
+    h.shortcut(Shortcut::new('5'));
+    assert_eq!(board_value(&h), "R3C7，候选 3");
+    h.shortcut(Shortcut::new('5'));
+    assert_eq!(board_value(&h), "R3C7，候选 3、5");
+    click(&mut h, "1");
+    h.shortcut(Shortcut::new('0'));
+    assert_eq!(board_value(&h), "R3C7，未显示候选");
+    assert_eq!(h.app.current_board(), &original);
+    assert_eq!(h.app.session.history().len(), 33);
+}
+
+#[test]
+fn keyboard_input_stays_with_the_focused_grid_or_text_box() {
+    let mut h = window(1040, 800, 1.0);
+    let original = h.app.current_board().clone();
+    click_cell(&mut h, TARGET);
+    h.type_text("12");
+    h.shortcut(Shortcut::new('+'));
+    h.click(Role::Switch, "显示候选");
+    h.shortcut(Shortcut::new('3'));
+    assert_eq!(h.app.current_board(), &original);
+
+    click_cell(&mut h, TARGET);
+    click(&mut h, "粘贴题目");
+    h.shortcut(Shortcut::new('3'));
+    assert_eq!(h.app.pasted, "3");
+    click(&mut h, "关闭");
+    click(&mut h, "新建");
+    h.shortcut(Shortcut::new('7'));
+    assert_eq!(h.app.draft.board().unwrap().filled_count(), 1);
+    h.shortcut(Shortcut::new('0'));
+    assert_eq!(h.app.draft.board().unwrap().filled_count(), 0);
+    assert_eq!(h.app.current_board(), &original);
+}
+
 fn paste(h: &mut Harness<Rudoku>, text: &str) {
     click(h, "粘贴题目");
     // cpui-test models the text supplied by the host with a paste shortcut.

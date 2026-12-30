@@ -1,7 +1,7 @@
 use crate::board::CandidateCheck;
 use crate::play::{Explanation, Outcome, View};
-use crate::{BLUE, GREEN, PALE_BLUE, RED, Rudoku, tag, technique_names};
-use cpui::{IconName as Icon, Sizing, Ui};
+use crate::{BLUE, FOOTER, GREEN, HEADER, PALE_BLUE, RED, Rudoku, tag, technique_names};
+use cpui::{IconName as Icon, Response, Sizing, Ui};
 use rudoku::{ChainLimit, Digit, Step, Techniques};
 use std::fmt::{Display, Write};
 
@@ -278,7 +278,7 @@ impl Explanation<'_> {
 }
 
 impl Rudoku {
-    pub(super) fn steps(&mut self, ui: &mut Ui<'_>, height: f32) {
+    pub(super) fn steps(&mut self, ui: &mut Ui<'_>, height: f32, board: &Response) {
         let count = self.step_count();
         // Let the summary use the remaining space when all rows fit.
         let rows = count as f32 * (ROW_HEIGHT + ROW_GAP);
@@ -339,12 +339,19 @@ impl Rudoku {
                         .children(|ui| self.summary(ui));
                 }
                 ui.separator();
-                self.keypad(ui);
+                self.keypad(ui, board);
             });
     }
 
-    fn keypad(&mut self, ui: &mut Ui<'_>) {
+    fn keypad(&mut self, ui: &mut Ui<'_>, board: &Response) {
         let compact = ui.window_size().0 < 920.0;
+        let refocus_board = |ui: &mut Ui<'_>| {
+            // Focusing an offscreen board would scroll the keypad out of reach.
+            let rect = board.rect();
+            if rect.y >= HEADER && rect.bottom() <= ui.window_size().1 - FOOTER {
+                ui.focus(board);
+            }
+        };
         let current = self.current_board().value(self.selected).digit();
         let notes = self.board_content().candidates(self.selected);
         let editing_candidates = self.candidate_mode;
@@ -358,7 +365,7 @@ impl Rudoku {
             } else if current.is_some() {
                 "请选择空格编辑候选数"
             } else {
-                "点数字增删，冲突标红"
+                "按数字增删，冲突标红"
             };
             ui.text(hint).text_size(13).muted();
         });
@@ -375,6 +382,7 @@ impl Rudoku {
                     .clicked()
                 {
                     self.edit_selected(Some(digit));
+                    refocus_board(ui);
                 }
             }
         });
@@ -400,6 +408,7 @@ impl Rudoku {
                 .clicked()
             {
                 self.candidate_mode = !editing_candidates;
+                refocus_board(ui);
             }
             if ui
                 .button(erase)
@@ -411,6 +420,7 @@ impl Rudoku {
                 .clicked()
             {
                 self.edit_selected(None);
+                refocus_board(ui);
             }
         });
     }

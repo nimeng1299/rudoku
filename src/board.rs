@@ -9,6 +9,17 @@ const AXIS: f32 = 22.0;
 const PURPLE: Color = Color::hex(0x7535ac);
 const DIGITS: [&str; 9] = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
 
+pub fn handle_cell_input(ui: &Ui<'_>, grid: &Response, edit: impl FnOnce(Option<Digit>)) {
+    if ui.key_pressed_on(grid, Key::Backspace) || ui.key_pressed_on(grid, Key::Delete) {
+        edit(None);
+    } else if let Some(ime) = ui.ime_on(grid)
+        && let [digit @ b'0'..=b'9'] = ime.text().as_bytes()
+    {
+        // CPUI delivers both numpad and number-row digits as text. Zero clears the cell.
+        edit(Digit::new(digit - b'0'));
+    }
+}
+
 #[derive(Default)]
 pub struct Draft {
     selected: Cell,
@@ -30,14 +41,7 @@ impl Draft {
         ui.focus_on_open(&response);
         let slot = &mut self.cells[self.selected.row()][self.selected.col()];
         let before = *slot;
-        if ui.key_pressed_on(&response, Key::Backspace) || ui.key_pressed_on(&response, Key::Delete)
-        {
-            *slot = None;
-        } else if let Some(ime) = ui.ime_on(&response)
-            && let [digit @ b'1'..=b'9'] = ime.text().as_bytes()
-        {
-            *slot = Digit::new(digit - b'0');
-        }
+        handle_cell_input(ui, &response, |digit| *slot = digit);
         before != *slot
     }
 }
@@ -461,16 +465,15 @@ impl Grid {
     pub fn show(self, ui: &mut Ui<'_>, selected: &mut Cell, content: Content<'_>) -> Response {
         let pointer = ui.pointer();
         let hit = |rect: Rect| pointer.and_then(|(x, y)| self.hit((x - rect.x, y - rect.y)));
-        let canvas = ui.canvas(self.width(), self.side + AXIS + 3.0);
-        let canvas = match content {
-            Content::Draft(_) => canvas.ime().aria_label("题面草稿"),
-            Content::Puzzle { .. } => canvas
-                .keys(&[Key::Left, Key::Right, Key::Up, Key::Down])
-                .aria_label("数独棋盘"),
-        };
-        let response = canvas
+        let response = ui
+            .canvas(self.width(), self.side + AXIS + 3.0)
+            .ime()
+            .aria_label(match content {
+                Content::Draft(_) => "题面草稿",
+                Content::Puzzle { .. } => "数独棋盘",
+            })
             .track_pointer()
-            .aria_description("用方向键移动选中格")
+            .aria_description("用方向键移动选中格，按 1 至 9 输入，按 0、退格键或 Delete 清除")
             .aria_value(format_args!(
                 "{selected}，{}",
                 content.description(*selected)

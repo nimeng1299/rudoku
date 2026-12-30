@@ -6,7 +6,9 @@ mod dialogs;
 mod panels;
 mod play;
 
-use cpui::{App, Color, FontSet, IconName as Icon, Key, Locale, Options, Rect, Theme, Ui};
+use cpui::{
+    App, Color, FontSet, IconName as Icon, Key, Locale, Options, Rect, Response, Theme, Ui,
+};
 use play::{Outcome, View};
 use rudoku::{Board, Cell, Digit, InputError, Session, Techniques};
 
@@ -213,10 +215,11 @@ impl Rudoku {
         }
     }
 
-    fn board_panel(&mut self, ui: &mut Ui<'_>, grid: board::Grid) {
+    fn board_panel(&mut self, ui: &mut Ui<'_>, grid: board::Grid) -> Response {
         let mut selected = self.selected;
         let content = self.board_content();
-        ui.column()
+        let response = ui
+            .column()
             .w(grid.width() + PADDING * 2.0)
             .p(PADDING)
             .gap(12)
@@ -254,10 +257,13 @@ impl Rudoku {
                         ui.open_dialog("候选来源");
                     }
                 });
-                grid.show(ui, &mut selected, content);
+                let response = grid.show(ui, &mut selected, content);
                 board::legend(ui, content);
+                response
             });
         self.selected = selected;
+        board::handle_cell_input(ui, &response, |digit| self.edit_selected(digit));
+        response
     }
 
     fn workspace(&mut self, ui: &mut Ui<'_>, width: f32, height: f32) {
@@ -277,18 +283,19 @@ impl Rudoku {
         ui.scroll().fill().py(inset).items_center().children(|ui| {
             if narrow {
                 ui.column().w(space).gap(14).children(|ui| {
-                    self.board_panel(ui, grid);
+                    let board = self.board_panel(ui, grid);
                     self.steps(
                         ui,
                         (height - HEADER - FOOTER - 2.0 * inset).clamp(420.0, 680.0),
+                        &board,
                     );
                 });
             } else {
                 ui.row().items_start().gap(GAP).children(|ui| {
-                    self.board_panel(ui, grid);
+                    let board = self.board_panel(ui, grid);
                     ui.column()
                         .w(rail)
-                        .children(|ui| self.steps(ui, space + 53.0));
+                        .children(|ui| self.steps(ui, space + 53.0, &board));
                 });
             }
         });
