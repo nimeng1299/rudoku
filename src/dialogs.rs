@@ -1,4 +1,4 @@
-use crate::{BLUE, RED, Rudoku};
+use crate::{BLUE, RED, Rudoku, View};
 use cpui::Ui;
 use rudoku::{ChainLimit, Digit, Value};
 
@@ -32,7 +32,7 @@ impl Rudoku {
             self.draft_footer(ui, "粘贴题目");
         });
         ui.dialog("技巧设置").title("启用技巧").children(|ui| {
-            ui.text("更改后立即生效，未应用的提示会取消。")
+            ui.text("更改后会从初始盘面重新生成推理列表。")
                 .w_fill()
                 .muted();
             let mut techniques = self.session.techniques();
@@ -70,8 +70,7 @@ impl Rudoku {
                 .text_size(13)
                 .muted();
             if techniques != self.session.techniques() {
-                self.session.set_techniques(techniques);
-                self.resume();
+                self.load(self.session.snapshot(0).unwrap().clone(), techniques);
             }
             if ui.button("完成").primary().self_end().clicked() {
                 ui.close_dialog("技巧设置");
@@ -82,12 +81,12 @@ impl Rudoku {
             .children(|ui| self.sources(ui));
         ui.dialog("使用说明").title("Rudoku · 使用说明").children(|ui| {
             for line in [
-                "新建或粘贴题目后点击「载入题目」。重新开始会清空步骤，回到这道题的起点。",
+                "载入题目后，推理列表会按顺序列出每一步，直到数独完成或没有可用的推理。",
                 "点击棋盘选格，按方向键移动。点坐标旁的放大镜可查候选来源。",
-                "用「提示」逐层查看推理。绿色标记表示依据或待填格，删除线表示待删候选。隐藏候选时仍会显示本步涉及的数字。",
-                "XY-Wing 的连线标出中心与两翼，结论中再连到删数格。简单着色用绿圈和紫框区分两组。",
-                "链中实线表示两项恰有一项成立，虚线表示不能同时成立。方框标出两个端点，结论中红线连到共同影响的格子。",
-                "点击历史记录可对照执行前后。按 Esc 取消预览或退出回看。用撤销和重做改变实际进度。",
+                "点击任一步查看依据，对照执行前后的盘面。绿色标记表示依据或待填格，删除线表示待删候选。隐藏候选时仍会显示本步涉及的数字。",
+                "XY-Wing 的连线标出中心、两翼和删数格。简单着色用绿圈和紫框区分两组。",
+                "链中实线表示两项恰有一项成立，虚线表示不能同时成立。方框标出两个端点，红线连到共同影响的格子。",
+                "用「上一步」「下一步」浏览，点击「结束盘面」查看结果。点击「重新开始」或按 Esc 回到初始盘面。",
             ] {
                 ui.text(line).w_fill().line_height(23);
             }
@@ -101,7 +100,7 @@ impl Rudoku {
         if let Some(error) = self.input_error {
             ui.text(error).text_color(RED).w_fill().line_height(22);
         } else {
-            ui.text("成功载入后将替换当前题目并清空历史。")
+            ui.text("成功载入后将替换当前题目并生成推理列表。")
                 .w_fill()
                 .muted()
                 .line_height(22);
@@ -118,7 +117,8 @@ impl Rudoku {
                 };
                 match board {
                     Ok(board) => {
-                        self.load(board, false);
+                        self.load(board, self.session.techniques());
+                        self.sample = false;
                         ui.close_dialog(id);
                     }
                     Err(error) => self.input_error = Some(error),
@@ -174,7 +174,7 @@ impl Rudoku {
             }
         }
         if let Some(step) = jump {
-            self.review(usize::from(step) - 1);
+            self.select(View::Step(usize::from(step) - 1));
             ui.close_dialog("候选来源");
         }
         if ui.button("关闭").outline().self_end().clicked() {

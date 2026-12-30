@@ -1,6 +1,6 @@
 use cpui::{Color, CursorIcon, Font, FontWeight, Key, Painter, Rect, Response, Ui};
 
-use crate::play::{Explanation, Layer};
+use crate::play::Explanation;
 use crate::{BLUE, GREEN, INK, MUTED, PALE_BLUE, RED, WHITE};
 use rudoku::{Board, Candidates, Cell, Contradiction, Digit, InputError, Step, Value};
 
@@ -55,7 +55,6 @@ pub enum Content<'a> {
 #[derive(Clone, Copy, PartialEq)]
 enum Mark {
     None,
-    Focus,
     Blocker,
     Notes {
         highlighted: Candidates,
@@ -69,18 +68,6 @@ enum Mark {
 
 impl Explanation<'_> {
     fn mark(self, cell: Cell) -> Mark {
-        if self.layer == Layer::Direction {
-            return match self.step {
-                Step::NakedSingle { cell: target, .. } | Step::XYWing { pivot: target, .. }
-                    if *target == cell =>
-                {
-                    Mark::Focus
-                }
-                Step::XYChain { links, .. } if links[0].ends()[0].0 == cell => Mark::Focus,
-                _ => Mark::None,
-            };
-        }
-        let conclusion = self.layer == Layer::Conclusion;
         let mut highlighted = Candidates::EMPTY;
         let mut square = None;
         let mut removed = Candidates::EMPTY;
@@ -92,12 +79,10 @@ impl Explanation<'_> {
                     .candidates(cell)
                     .intersection(digits.iter().copied().collect());
             }
-            if conclusion {
-                removed = targets
-                    .iter()
-                    .filter_map(|&(c, d)| (c == cell).then_some(d))
-                    .collect();
-            }
+            removed = targets
+                .iter()
+                .filter_map(|&(c, d)| (c == cell).then_some(d))
+                .collect();
         };
         match self.step {
             Step::Pointing { digit, targets, .. }
@@ -110,7 +95,7 @@ impl Explanation<'_> {
                 {
                     highlighted = [*digit].into_iter().collect();
                 }
-                if conclusion && targets.contains(&cell) {
+                if targets.contains(&cell) {
                     removed = [*digit].into_iter().collect();
                 }
             }
@@ -123,7 +108,7 @@ impl Explanation<'_> {
                 if cell == *pivot || wings.contains(&cell) {
                     highlighted = self.before.candidates(cell);
                 }
-                if conclusion && targets.contains(&cell) {
+                if targets.contains(&cell) {
                     removed = [*z].into_iter().collect();
                 }
             }
@@ -137,7 +122,7 @@ impl Explanation<'_> {
                 if square.is_some() || colors[0].contains(&cell) {
                     highlighted = [*digit].into_iter().collect();
                 }
-                if conclusion && targets.contains(&cell) {
+                if targets.contains(&cell) {
                     removed = [*digit].into_iter().collect();
                 }
             }
@@ -159,7 +144,7 @@ impl Explanation<'_> {
                 if links[0].ends()[0].0 == cell || links.last().unwrap().ends()[1].0 == cell {
                     square = Some(*digit);
                 }
-                if conclusion && targets.contains(&cell) {
+                if targets.contains(&cell) {
                     removed = [*digit].into_iter().collect();
                 }
             }
@@ -181,16 +166,13 @@ impl Explanation<'_> {
                 peers,
             } => {
                 if cell == *target {
-                    if conclusion {
-                        return if self.after {
-                            Mark::Changed
-                        } else {
-                            Mark::Place(*digit)
-                        };
-                    }
-                    highlighted = [*digit].into_iter().collect();
+                    return if self.after {
+                        Mark::Changed
+                    } else {
+                        Mark::Place(*digit)
+                    };
                 }
-                if conclusion && peers.contains(&cell) {
+                if peers.contains(&cell) {
                     removed = [*digit].into_iter().collect();
                 }
             }
@@ -404,11 +386,9 @@ impl Grid {
                 Mark::Notes {
                     square: Some(_), ..
                 } => Color::hex(0xf4ebff),
-                Mark::Focus
-                | Mark::Blocker
-                | Mark::Notes { .. }
-                | Mark::Place(_)
-                | Mark::Changed => Color::hex(0xe3f7f0),
+                Mark::Blocker | Mark::Notes { .. } | Mark::Place(_) | Mark::Changed => {
+                    Color::hex(0xe3f7f0)
+                }
                 _ if cell == selected => PALE_BLUE,
                 _ if Some(cell) == hover => Color::hex(0xf1f5fb),
                 _ => WHITE,
@@ -418,7 +398,7 @@ impl Grid {
                 outline(p, x + 1.5, y + 1.5, pitch - 3.0, 2.3, BLUE);
             }
             match mark {
-                Mark::Focus | Mark::Blocker | Mark::Place(_) | Mark::Changed => {
+                Mark::Blocker | Mark::Place(_) | Mark::Changed => {
                     outline(p, x + 4.0, y + 4.0, pitch - 8.0, 1.8, GREEN)
                 }
                 Mark::Conflict => outline(p, x + 4.0, y + 4.0, pitch - 8.0, 1.8, RED),
@@ -430,7 +410,6 @@ impl Grid {
             ..
         } = content
             && !exp.after
-            && exp.layer != Layer::Direction
         {
             self.draw_links(p, exp);
         }
@@ -539,11 +518,9 @@ impl Grid {
                 let mut link = |a, b, digit, color| connect((a, digit), (b, digit), color, false);
                 link(*pivot, *a, *x, GREEN);
                 link(*pivot, *b, *y, GREEN);
-                if exp.layer == Layer::Conclusion {
-                    for &target in targets {
-                        link(target, *a, *z, BLUE);
-                        link(target, *b, *z, BLUE);
-                    }
+                for &target in targets {
+                    link(target, *a, *z, BLUE);
+                    link(target, *b, *z, BLUE);
                 }
             }
             Step::SimpleColoring { digit, links, .. } => {
@@ -573,11 +550,9 @@ impl Grid {
                     connect(entry, exit, GREEN, false);
                     previous = Some(exit);
                 }
-                if exp.layer == Layer::Conclusion {
-                    for &target in targets {
-                        connect((target, *digit), links[0].ends()[0], RED, false);
-                        connect((target, *digit), previous.unwrap(), RED, false);
-                    }
+                for &target in targets {
+                    connect((target, *digit), links[0].ends()[0], RED, false);
+                    connect((target, *digit), previous.unwrap(), RED, false);
                 }
             }
             _ => {}
@@ -608,7 +583,8 @@ fn draw_notes(
         let square = matches!(mark, Mark::Notes { square: Some(d), .. } if d == digit);
         let color = match mark {
             Mark::Place(d) if digit == d => GREEN,
-            Mark::Notes { removed, .. } if removed.contains(digit) => RED,
+            // A coloring contradiction can strike a witness. Keep its group
+            // color on the digit and draw the red deletion line over it.
             Mark::Notes { highlighted, .. } if highlighted.contains(digit) => {
                 if square {
                     PURPLE
@@ -616,6 +592,7 @@ fn draw_notes(
                     GREEN
                 }
             }
+            Mark::Notes { removed, .. } if removed.contains(digit) => RED,
             _ if notes => Color::hex(0x596b87),
             _ => continue,
         };
@@ -666,13 +643,13 @@ pub fn legend(ui: &mut Ui<'_>, content: Content<'_>) {
         Content::Puzzle {
             explanation: Some(exp),
             ..
-        } if exp.layer == Layer::Conclusion && matches!(exp.step, Step::XYWing { .. }) => {
+        } if matches!(exp.step, Step::XYWing { .. }) => {
             [("中心与两翼", GREEN), ("目标连线", BLUE), ("待删候选", RED)]
         }
         Content::Puzzle {
             explanation: Some(exp),
             ..
-        } if exp.layer != Layer::Direction && exp.step.chain_length().is_some() => [
+        } if exp.step.chain_length().is_some() => [
             ("实线强关系", GREEN),
             ("虚线弱关系", BLUE),
             ("方框端点", PURPLE),
@@ -680,29 +657,15 @@ pub fn legend(ui: &mut Ui<'_>, content: Content<'_>) {
         Content::Puzzle {
             explanation: Some(exp),
             ..
-        } if exp.layer != Layer::Direction && matches!(exp.step, Step::SimpleColoring { .. }) => [
-            ("圆圈组", GREEN),
-            ("方框组", PURPLE),
-            if exp.layer == Layer::Conclusion {
-                ("待删候选", RED)
-            } else {
-                ("强关系", BLUE)
-            },
-        ],
-        Content::Puzzle {
-            explanation: Some(exp),
-            ..
-        } if exp.layer == Layer::Conclusion => [
-            ("依据 / 待填", GREEN),
-            ("待删候选", RED),
-            ("选中格", PALE_BLUE),
-        ],
+        } if matches!(exp.step, Step::SimpleColoring { .. }) => {
+            [("圆圈组", GREEN), ("方框组", PURPLE), ("待删候选", RED)]
+        }
         Content::Puzzle {
             explanation: Some(_),
             ..
         } => [
-            ("观察范围", GREEN),
-            ("填入数字", BLUE),
+            ("依据 / 待填", GREEN),
+            ("待删候选", RED),
             ("选中格", PALE_BLUE),
         ],
         _ => [("题面数字", INK), ("填入数字", BLUE), ("选中格", PALE_BLUE)],

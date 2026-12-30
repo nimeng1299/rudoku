@@ -7,7 +7,7 @@ mod panels;
 mod play;
 
 use cpui::{App, Color, FontSet, IconName as Icon, Key, Locale, Options, Rect, Theme, Ui};
-use play::View;
+use play::{Outcome, View};
 use rudoku::{Cell, InputError, Session, Techniques};
 
 const BLUE: Color = Color::hex(0x365ee8);
@@ -57,7 +57,10 @@ struct Rudoku {
     notes: bool,
     sample: bool,
     session: Session,
+    outcome: Outcome,
     view: View,
+    after: bool,
+    reveal: bool,
     pasted: String,
     draft: board::Draft,
     input_error: Option<InputError>,
@@ -65,12 +68,19 @@ struct Rudoku {
 
 impl Default for Rudoku {
     fn default() -> Self {
+        let (session, outcome) = play::solve(
+            demo::PUZZLE.parse().expect("valid demo puzzle"),
+            Techniques::default(),
+        );
         Self {
             selected: Cell::default(),
             notes: true,
             sample: true,
-            session: Session::new(demo::PUZZLE.parse().expect("valid demo puzzle")),
-            view: View::Ready,
+            session,
+            outcome,
+            view: View::Initial,
+            after: false,
+            reveal: false,
             pasted: String::new(),
             draft: board::Draft::default(),
             input_error: None,
@@ -81,7 +91,6 @@ impl Default for Rudoku {
 impl Rudoku {
     fn toolbar(&mut self, ui: &mut Ui<'_>, width: f32) {
         let compact = width < 960.0;
-        let review = matches!(self.view, View::Review { .. });
         ui.row()
             .w_fill()
             .h(HEADER)
@@ -138,29 +147,31 @@ impl Rudoku {
                     .when(compact, |b| b.icon_only().tooltip("重新开始"))
                     .clicked()
                 {
-                    self.load(self.session.snapshot(0).unwrap().clone(), self.sample);
+                    self.select(View::Initial);
                 }
+                let previous = self.previous();
                 if ui
-                    .button("撤销")
-                    .icon(Icon::Undo)
+                    .button("上一步")
+                    .icon(Icon::ChevronLeft)
                     .ghost()
-                    .when(compact, |b| b.icon_only().tooltip("撤销"))
-                    .disabled(review || self.session.history().is_empty())
+                    .when(compact, |b| b.icon_only().tooltip("上一步"))
+                    .disabled(previous.is_none())
                     .clicked()
-                    && self.session.undo()
+                    && let Some(view) = previous
                 {
-                    self.resume();
+                    self.select(view);
                 }
+                let next = self.next();
                 if ui
-                    .button("重做")
-                    .icon(Icon::Redo)
+                    .button("下一步")
+                    .icon(Icon::ChevronRight)
                     .ghost()
-                    .when(compact, |b| b.icon_only().tooltip("重做"))
-                    .disabled(review || !self.session.can_redo())
+                    .when(compact, |b| b.icon_only().tooltip("下一步"))
+                    .disabled(next.is_none())
                     .clicked()
-                    && self.session.redo()
+                    && let Some(view) = next
                 {
-                    self.resume();
+                    self.select(view);
                 }
                 ui.spacer();
                 ui.switch(&mut self.notes, "显示候选");
@@ -187,8 +198,8 @@ impl Rudoku {
             board: self.current_board(),
             notes: self.notes,
             explanation: self.explanation(),
-            conflict: match self.view {
-                View::Conflict(reason) => Some(reason),
+            conflict: match self.outcome {
+                Outcome::Conflict(reason) => Some(reason),
                 _ => None,
             },
         };
@@ -202,10 +213,11 @@ impl Rudoku {
             .children(|ui| {
                 ui.row().w_fill().h(28).gap(9).children(|ui| {
                     ui.heading("数独棋盘").text_size(18);
-                    if matches!(self.view, View::Review { .. }) {
-                        tag(ui, self.view.label());
-                    } else if self.sample {
-                        tag(ui, "示例题");
+                    match self.view {
+                        View::Step(index) => tag(ui, &format!("第 {} 步", index + 1)),
+                        View::End => tag(ui, "结束盘面"),
+                        View::Initial if self.sample => tag(ui, "示例题"),
+                        View::Initial => {}
                     }
                     ui.spacer();
                     ui.icon(Icon::Locate).size(16).text_color(BLUE);
@@ -252,12 +264,17 @@ impl Rudoku {
             if narrow {
                 ui.column().w(space).gap(14).children(|ui| {
                     self.board_panel(ui, grid);
-                    self.steps(ui);
+                    self.steps(
+                        ui,
+                        (height - HEADER - FOOTER - 2.0 * inset).clamp(420.0, 680.0),
+                    );
                 });
             } else {
                 ui.row().items_start().gap(GAP).children(|ui| {
                     self.board_panel(ui, grid);
-                    ui.column().w(rail).children(|ui| self.steps(ui));
+                    ui.column()
+                        .w(rail)
+                        .children(|ui| self.steps(ui, space + 53.0));
                 });
             }
         });
@@ -274,13 +291,19 @@ impl Rudoku {
             .text_size(13)
             .muted()
             .children(|ui| {
+                let count = self.session.history().len();
+                let (label, number) = match self.view {
+                    View::Initial if count > 0 => ("初始盘面", 0),
+                    View::Step(index) => (if self.after { "执行后" } else { "执行前" }, index + 1),
+                    _ => (self.outcome.label(), count),
+                };
                 ui.row().gap(7).children(|ui| {
                     ui.column()
                         .size(8, 8)
                         .rounded_full()
                         .bg(BLUE)
                         .children(|_| {});
-                    ui.text(self.view.label()).text_color(INK);
+                    ui.text(label).text_color(INK);
                 });
                 divider(ui);
                 ui.text(format_args!(
@@ -288,11 +311,7 @@ impl Rudoku {
                     self.current_board().filled_count()
                 ));
                 divider(ui);
-                ui.text(format_args!(
-                    "步骤 {} / {}",
-                    self.current_board().step_count(),
-                    self.session.history().len()
-                ));
+                ui.text(format_args!("步骤 {number} / {count}"));
                 if width >= 640.0 {
                     ui.spacer();
                     let techniques = self.session.techniques();
@@ -337,10 +356,8 @@ fn tag(ui: &mut Ui<'_>, text: &str) {
 
 impl App for Rudoku {
     fn ui(&mut self, ui: &mut Ui<'_>) {
-        if ui.key_pressed(Key::Escape)
-            && matches!(self.view, View::Preview { .. } | View::Review { .. })
-        {
-            self.resume();
+        if ui.key_pressed(Key::Escape) && self.view != View::Initial {
+            self.select(View::Initial);
         }
         let (width, height) = ui.window_size();
         ui.column().fill().children(|ui| {
