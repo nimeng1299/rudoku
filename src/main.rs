@@ -8,7 +8,7 @@ mod play;
 
 use cpui::{App, Color, FontSet, IconName as Icon, Key, Locale, Options, Rect, Theme, Ui};
 use play::{Outcome, View};
-use rudoku::{Board, Candidates, Cell, Digit, InputError, Session, Techniques};
+use rudoku::{Board, Cell, Digit, InputError, Session, Techniques};
 
 const BLUE: Color = Color::hex(0x365ee8);
 const PALE_BLUE: Color = Color::hex(0xeaf0ff);
@@ -56,7 +56,7 @@ struct Rudoku {
     selected: Cell,
     show_candidates: bool,
     candidate_mode: bool,
-    pencil_marks: [Candidates; 81],
+    candidate_edits: [board::CandidateEdits; 81],
     sample: bool,
     original: [Option<Digit>; 81],
     session: Session,
@@ -76,7 +76,7 @@ impl Default for Rudoku {
             selected: Cell::default(),
             show_candidates: true,
             candidate_mode: false,
-            pencil_marks: [Candidates::EMPTY; 81],
+            candidate_edits: [board::CandidateEdits::default(); 81],
             sample: true,
             original: board.givens(),
             session: Session::new(board),
@@ -195,18 +195,23 @@ impl Rudoku {
         ui.separator();
     }
 
-    fn board_panel(&mut self, ui: &mut Ui<'_>, grid: board::Grid) {
-        let mut selected = self.selected;
-        let content = board::Content::Puzzle {
+    fn board_content(&self) -> board::Content<'_> {
+        board::Content::Puzzle {
             board: self.current_board(),
             show_candidates: self.show_candidates,
-            pencil_marks: &self.pencil_marks,
+            candidate_mode: self.candidate_mode,
+            candidate_edits: &self.candidate_edits,
             explanation: self.explanation(),
             conflict: match self.outcome {
                 Outcome::Conflict(reason) => Some(reason),
                 _ => None,
             },
-        };
+        }
+    }
+
+    fn board_panel(&mut self, ui: &mut Ui<'_>, grid: board::Grid) {
+        let mut selected = self.selected;
+        let content = self.board_content();
         ui.column()
             .w(grid.width() + PADDING * 2.0)
             .p(PADDING)

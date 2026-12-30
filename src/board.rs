@@ -42,12 +42,47 @@ impl Draft {
     }
 }
 
+/// Each digit follows the automatic display until explicitly shown or hidden.
+#[derive(Clone, Copy, Default)]
+pub struct CandidateEdits([Option<bool>; 9]);
+
+/// The keypad, the cell description and the canvas must agree on which digits are present.
+#[derive(Clone, Copy)]
+pub struct CellCandidates {
+    pub available: Candidates,
+    automatic: Candidates,
+    pub visible: Candidates,
+}
+
+impl CandidateEdits {
+    pub fn edit(&mut self, notes: CellCandidates, digit: Option<Digit>) {
+        for d in notes.available.iter() {
+            let show = match digit {
+                Some(target) if target == d => !notes.visible.contains(d),
+                None if notes.visible.contains(d) => false,
+                _ => continue,
+            };
+            // Toggling back restores the default, including future switch changes.
+            self.0[d.index()] = (show != notes.automatic.contains(d)).then_some(show);
+        }
+    }
+
+    pub fn retain(&mut self, available: Candidates) {
+        for d in Digit::all() {
+            if !available.contains(d) {
+                self.0[d.index()] = None;
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum Content<'a> {
     Puzzle {
         board: &'a Board,
         show_candidates: bool,
-        pencil_marks: &'a [Candidates; 81],
+        candidate_mode: bool,
+        candidate_edits: &'a [CandidateEdits; 81],
         explanation: Option<Explanation<'a>>,
         conflict: Option<Contradiction>,
     },
@@ -66,6 +101,24 @@ enum Mark {
     Place(Digit),
     Changed,
     Conflict,
+}
+
+impl Mark {
+    fn automatic_candidates(self, available: Candidates, show_candidates: bool) -> Candidates {
+        if show_candidates {
+            return available;
+        }
+        // Step evidence is visible by default even when automatic candidates are off.
+        match self {
+            Self::Place(d) => [d].into_iter().collect(),
+            Self::Notes {
+                highlighted,
+                removed,
+                ..
+            } => highlighted.iter().chain(removed.iter()).collect(),
+            _ => Candidates::EMPTY,
+        }
+    }
 }
 
 impl Explanation<'_> {
@@ -225,6 +278,38 @@ impl Explanation<'_> {
 }
 
 impl Content<'_> {
+    pub fn candidates(self, cell: Cell) -> CellCandidates {
+        self.candidates_with_mark(cell, self.mark(cell))
+    }
+
+    fn candidates_with_mark(self, cell: Cell, mark: Mark) -> CellCandidates {
+        let Self::Puzzle {
+            board,
+            show_candidates,
+            candidate_edits,
+            ..
+        } = self
+        else {
+            return CellCandidates {
+                available: Candidates::EMPTY,
+                automatic: Candidates::EMPTY,
+                visible: Candidates::EMPTY,
+            };
+        };
+        let available = board.candidates(cell);
+        let automatic = mark.automatic_candidates(available, show_candidates);
+        let edits = candidate_edits[cell.index()];
+        let visible = available
+            .iter()
+            .filter(|&d| edits.0[d.index()].unwrap_or(automatic.contains(d)))
+            .collect();
+        CellCandidates {
+            available,
+            automatic,
+            visible,
+        }
+    }
+
     fn mark(self, cell: Cell) -> Mark {
         match self {
             Self::Puzzle {
@@ -262,20 +347,21 @@ impl Content<'_> {
             Value::Empty => match self {
                 Self::Draft(_) => "空格".to_string(),
                 Self::Puzzle {
-                    board,
-                    pencil_marks,
+                    candidate_mode,
+                    show_candidates,
                     ..
                 } => {
-                    let candidates = board.candidates(cell);
-                    if candidates.is_empty() {
+                    let notes = self.candidates(cell);
+                    if notes.available.is_empty() {
                         return "无候选".to_owned();
                     }
-                    let marks = pencil_marks[cell.index()].intersection(candidates);
-                    let digits = list(candidates.iter());
-                    if marks.is_empty() {
-                        format!("候选 {digits}")
+                    if !candidate_mode && !show_candidates && notes.visible.is_empty() {
+                        // In fill mode the heading still lists legal choices with notes hidden.
+                        format!("候选 {}", list(notes.available.iter()))
+                    } else if notes.visible.is_empty() {
+                        "未显示候选".to_owned()
                     } else {
-                        format!("候选 {digits}，标记 {}", list(marks.iter()))
+                        format!("候选 {}", list(notes.visible.iter()))
                     }
                 }
             },
@@ -433,23 +519,9 @@ impl Grid {
                     centered(p, font, center, DIGITS[digit.index()], BLUE)
                 }
                 Value::Empty => {
-                    if let Content::Puzzle {
-                        board,
-                        show_candidates,
-                        pencil_marks,
-                        ..
-                    } = content
-                    {
-                        draw_notes(
-                            p,
-                            (x, y),
-                            pitch,
-                            board.candidates(cell),
-                            show_candidates,
-                            pencil_marks[cell.index()],
-                            marks[cell.index()],
-                        );
-                    }
+                    let mark = marks[cell.index()];
+                    let notes = content.candidates_with_mark(cell, mark);
+                    draw_notes(p, (x, y), pitch, notes.visible, mark);
                 }
             }
         }
@@ -586,19 +658,10 @@ fn note_center((x, y): (f32, f32), pitch: f32, digit: Digit) -> (f32, f32) {
     )
 }
 
-fn draw_notes(
-    p: &mut Painter<'_>,
-    (x, y): (f32, f32),
-    pitch: f32,
-    digits: Candidates,
-    show_candidates: bool,
-    pencil_marks: Candidates,
-    mark: Mark,
-) {
+fn draw_notes(p: &mut Painter<'_>, (x, y): (f32, f32), pitch: f32, digits: Candidates, mark: Mark) {
     let small = pitch / 3.0;
     let font = Font::ui((small * 0.70).max(11.0)).weight(FontWeight::MEDIUM);
     for digit in digits.iter() {
-        let penciled = pencil_marks.contains(digit);
         let square = matches!(mark, Mark::Notes { square: Some(d), .. } if d == digit);
         let color = match mark {
             Mark::Place(d) if digit == d => GREEN,
@@ -612,12 +675,9 @@ fn draw_notes(
                 }
             }
             Mark::Notes { removed, .. } if removed.contains(digit) => RED,
-            _ if penciled => BLUE,
-            _ if show_candidates => Color::hex(0x596b87),
-            _ => continue,
+            _ => Color::hex(0x596b87),
         };
         let at = note_center((x, y), pitch, digit);
-        let font = if penciled { font.bold() } else { font };
         centered(p, font, at, DIGITS[digit.index()], color);
         let radius = small * 0.46;
         if let Mark::Notes {

@@ -216,52 +216,112 @@ fn keypad_fills_replaces_and_erases_only_the_selected_cell() {
     assert_eq!(board_value(&h), "R3C7，候选 3、5");
 }
 
+fn candidate_visible(h: &Harness<Rudoku>, cell: Cell, digit: usize) -> bool {
+    candidate_has_color(h, cell, digit, |_, g, _| g < 170)
+}
+
 #[test]
-fn keypad_toggles_pencil_marks_without_filling_or_changing_analysis() {
+fn keypad_removes_and_restores_visible_candidates_in_one_cell() {
     let mut h = window(1120, 900, 1.0);
     click_cell(&mut h, TARGET);
     let original = h.app.current_board().clone();
     click(&mut h, "填数模式");
-    assert!(h.get(Role::Button, "清空标记").node.is_disabled());
     assert!(h.get(Role::Button, "1").node.is_disabled());
+    assert!(candidate_visible(&h, TARGET, 5));
+    click(&mut h, "5");
+    assert!(!candidate_visible(&h, TARGET, 5));
+    assert!(candidate_visible(&h, TARGET, 3));
+    assert!(candidate_visible(&h, cell(0, 6), 5));
+    assert_eq!(board_value(&h), "R3C7，候选 3");
+    assert!(!h.get(Role::Button, "5").node.is_disabled());
+    click(&mut h, "5");
+    assert!(candidate_visible(&h, TARGET, 5));
+    assert_eq!(board_value(&h), "R3C7，候选 3、5");
+    click(&mut h, "清空候选");
+    assert_eq!(board_value(&h), "R3C7，未显示候选");
+    assert!(!candidate_visible(&h, TARGET, 3));
+    assert!(!candidate_visible(&h, TARGET, 5));
+    assert!(h.get(Role::Button, "清空候选").node.is_disabled());
+    click(&mut h, "3");
+    click(&mut h, "候选数模式");
+    click_cell(&mut h, cell(0, 6));
+    click_cell(&mut h, TARGET);
+    assert!(candidate_visible(&h, TARGET, 3));
+    assert!(!candidate_visible(&h, TARGET, 5));
+    assert_eq!(h.app.current_board(), &original);
+}
+
+#[test]
+fn candidate_edits_survive_switching_auto_display_without_changing_other_digits() {
+    let mut h = window(1120, 900, 1.0);
+    click_cell(&mut h, TARGET);
+    click(&mut h, "填数模式");
+    click(&mut h, "5");
+    h.click(Role::Switch, "显示候选");
+    assert!(!candidate_visible(&h, TARGET, 3));
+    assert!(!candidate_visible(&h, TARGET, 5));
+    click(&mut h, "3");
+    for _ in 0..2 {
+        h.click(Role::Switch, "显示候选");
+        assert!(candidate_visible(&h, TARGET, 3));
+        assert!(!candidate_visible(&h, TARGET, 5));
+    }
+    h.click(Role::Switch, "显示候选");
+    click(&mut h, "重新开始");
+    click_cell(&mut h, TARGET);
+    assert!(candidate_visible(&h, TARGET, 5));
+    h.click(Role::Switch, "显示候选");
+    assert!(!candidate_visible(&h, TARGET, 3));
+}
+
+#[test]
+fn keypad_adds_and_removes_candidates_with_auto_display_off_without_changing_analysis() {
+    let mut h = window(1120, 900, 1.0);
+    click_cell(&mut h, TARGET);
+    let original = h.app.current_board().clone();
+    h.click(Role::Switch, "显示候选");
+    click(&mut h, "填数模式");
+    assert!(h.get(Role::Button, "清空候选").node.is_disabled());
+    assert_eq!(board_value(&h), "R3C7，未显示候选");
+    assert!(!candidate_visible(&h, TARGET, 5));
     click(&mut h, "5");
     click(&mut h, "3");
-    assert_eq!(board_value(&h), "R3C7，候选 3、5，标记 3、5");
+    assert_eq!(board_value(&h), "R3C7，候选 3、5");
+    assert!(candidate_visible(&h, TARGET, 3));
     click(&mut h, "3");
-    assert_eq!(board_value(&h), "R3C7，候选 3、5，标记 5");
-    assert_eq!(h.app.current_board(), &original);
-
-    let blue = |r, _, b: u8| b.saturating_sub(r) > 100;
-    assert!(candidate_has_color(&h, TARGET, 5, blue));
-    assert!(!candidate_has_color(&h, TARGET, 3, blue));
-    h.click(Role::Switch, "显示候选");
-    assert!(candidate_has_color(&h, TARGET, 5, blue));
-    assert!(!candidate_has_color(&h, TARGET, 3, |_, g, _| g < 170));
+    assert_eq!(board_value(&h), "R3C7，候选 5");
+    assert!(candidate_visible(&h, TARGET, 5));
+    assert!(!candidate_visible(&h, TARGET, 3));
+    click(&mut h, "5");
+    assert!(!candidate_visible(&h, TARGET, 5));
+    assert_eq!(board_value(&h), "R3C7，未显示候选");
+    click(&mut h, "5");
 
     click(&mut h, "分析");
     assert_eq!(h.app.session.history().len(), 33);
     click(&mut h, "下一步");
     assert!(candidate_marked(&h, TARGET, 5, true));
     click(&mut h, "查看执行后");
-    assert_eq!(board_value(&h), "R3C7，候选 3");
+    assert!(!candidate_visible(&h, TARGET, 5));
     assert!(h.get(Role::Button, "5").node.is_disabled());
     click(&mut h, "查看执行前");
-    assert_eq!(board_value(&h), "R3C7，候选 3、5，标记 5");
-    click(&mut h, "清空标记");
-    assert_eq!(board_value(&h), "R3C7，候选 3、5");
+    assert_eq!(board_value(&h), "R3C7，候选 5");
+    click(&mut h, "清空候选");
+    assert!(!candidate_visible(&h, TARGET, 5));
     assert_eq!(h.app.view, View::Step(0));
     assert_eq!(h.app.session.history().len(), 33);
     assert_eq!(h.app.current_board(), &original);
 }
 
 #[test]
-fn keypad_marks_are_local_to_empty_cells_and_reset_with_the_puzzle() {
+fn keypad_candidates_are_local_to_empty_cells_and_reset_with_the_puzzle() {
     let mut h = window(1040, 800, 1.0);
+    h.click(Role::Switch, "显示候选");
     click(&mut h, "填数模式");
     for digit in Digit::all() {
         assert!(h.get(Role::Button, &digit.to_string()).node.is_disabled());
     }
-    assert!(h.get(Role::Button, "清空标记").node.is_disabled());
+    assert!(h.get(Role::Button, "清空候选").node.is_disabled());
 
     let peer = cell(0, 6);
     click_cell(&mut h, peer);
@@ -270,23 +330,24 @@ fn keypad_marks_are_local_to_empty_cells_and_reset_with_the_puzzle() {
     click_cell(&mut h, TARGET);
     click(&mut h, "3");
     click(&mut h, "候选数模式");
-    assert_eq!(board_value(&h), "R3C7，候选 3、5，标记 3");
+    assert_eq!(board_value(&h), "R3C7，候选 3");
     click(&mut h, "3");
     assert_eq!(board_value(&h), "R3C7，题面数字 3");
     click(&mut h, "删除");
-    assert_eq!(board_value(&h), "R3C7，候选 3、5");
+    assert!(!candidate_visible(&h, TARGET, 3));
     click_cell(&mut h, peer);
-    assert!(board_value(&h).ends_with("，标记 5"));
+    assert!(candidate_visible(&h, peer, 5));
+    assert!(!candidate_visible(&h, peer, 3));
 
     click(&mut h, "填数模式");
     click(&mut h, "重新开始");
     click_cell(&mut h, peer);
-    assert!(!board_value(&h).contains("标记"));
+    assert!(!candidate_visible(&h, peer, 5));
     click(&mut h, "填数模式");
     click(&mut h, "3");
     paste(&mut h, demo::PUZZLE);
     click_cell(&mut h, peer);
-    assert!(!board_value(&h).contains("标记"));
+    assert!(!candidate_visible(&h, peer, 3));
     assert!(h.find(Role::Button, "填数模式").is_some());
 }
 
@@ -366,7 +427,7 @@ fn keypad_is_reachable_below_the_list_in_the_smallest_window() {
     }
     click(&mut h, "填数模式");
     click(&mut h, "3");
-    click(&mut h, "清空标记");
+    click(&mut h, "清空候选");
     click(&mut h, "候选数模式");
     assert_eq!(h.app.session.history().len(), 33);
     click(&mut h, "3");

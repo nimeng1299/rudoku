@@ -1,8 +1,8 @@
 //! Analyze the displayed snapshot on request. Browsing never moves the session's cursor.
 use crate::Rudoku;
 use rudoku::{
-    Board, Candidates, Cell, ChainLimit, Contradiction, Digit, NextStep, Session, Status, Step,
-    StepError, StepId, Support, Techniques,
+    Board, Cell, ChainLimit, Contradiction, Digit, NextStep, Session, Status, Step, StepError,
+    StepId, Support, Techniques,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -123,19 +123,13 @@ impl Rudoku {
 
     fn reset_keypad(&mut self) {
         self.candidate_mode = false;
-        self.pencil_marks.fill(Candidates::EMPTY);
+        self.candidate_edits.fill(Default::default());
     }
 
     pub fn edit_selected(&mut self, digit: Option<Digit>) {
         if self.candidate_mode {
-            let index = self.selected.index();
-            match digit {
-                Some(d) if self.current_board().candidates(self.selected).contains(d) => {
-                    self.pencil_marks[index].toggle(d);
-                }
-                None => self.pencil_marks[index] = Candidates::EMPTY,
-                _ => {}
-            }
+            let notes = self.board_content().candidates(self.selected);
+            self.candidate_edits[self.selected.index()].edit(notes, digit);
             return;
         }
         let mut digits = self.current_board().digits();
@@ -162,10 +156,9 @@ impl Rudoku {
     }
 
     pub fn prepare_analysis(&mut self, board: Board, techniques: Techniques) {
-        // Browsing only hides unavailable marks. Discard them when adopting a new start.
+        // Only discard unavailable edits when adopting a new start, never while browsing.
         for cell in Cell::all() {
-            let marks = &mut self.pencil_marks[cell.index()];
-            *marks = marks.intersection(board.candidates(cell));
+            self.candidate_edits[cell.index()].retain(board.candidates(cell));
         }
         self.session = Session::new(board);
         self.session.set_techniques(techniques);

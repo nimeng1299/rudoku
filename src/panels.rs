@@ -308,32 +308,30 @@ impl Rudoku {
 
     fn keypad(&mut self, ui: &mut Ui<'_>) {
         let compact = ui.window_size().0 < 920.0;
-        let board = self.current_board();
-        let current = board.value(self.selected).digit();
-        let candidates = board.candidates(self.selected);
-        let marks = self.pencil_marks[self.selected.index()].intersection(candidates);
-        let marking = self.candidate_mode;
+        let current = self.current_board().value(self.selected).digit();
+        let notes = self.board_content().candidates(self.selected);
+        let editing_candidates = self.candidate_mode;
         ui.row().w_fill().gap(8).children(|ui| {
             ui.icon(Icon::Keyboard).size(18).text_color(BLUE);
             ui.text("小键盘").font_semibold();
             ui.text(self.selected).font_semibold().text_color(BLUE);
             ui.spacer();
-            let hint = if !marking {
+            let hint = if !editing_candidates {
                 "修改盘面会清空推理列表"
             } else if current.is_some() {
-                "请选择空格标记候选数"
+                "请选择空格编辑候选数"
             } else {
-                "点数字标记，再点取消"
+                "点数字添加或删除候选"
             };
             ui.text(hint).text_size(13).muted();
         });
         ui.grid_cols(3).w_fill().gap(6).children(|ui| {
             for digit in KEYPAD_DIGITS {
-                let (active, disabled) = if marking {
-                    (marks.contains(digit), !candidates.contains(digit))
+                let active = !editing_candidates && current == Some(digit);
+                let disabled = if editing_candidates {
+                    !notes.available.contains(digit)
                 } else {
-                    let same = current == Some(digit);
-                    (same, same)
+                    active
                 };
                 if ui
                     .button(digit)
@@ -348,22 +346,27 @@ impl Rudoku {
             }
         });
         ui.grid_cols(2).w_fill().gap(6).children(|ui| {
-            let (mode, tooltip, erase, can_erase) = if marking {
-                ("候选数模式", "切换到填数", "清空标记", !marks.is_empty())
+            let (mode, tooltip, erase, can_erase) = if editing_candidates {
+                (
+                    "候选数模式",
+                    "切换到填数",
+                    "清空候选",
+                    !notes.visible.is_empty(),
+                )
             } else {
-                ("填数模式", "切换到填候选数", "删除", current.is_some())
+                ("填数模式", "切换到候选数模式", "删除", current.is_some())
             };
             if ui
                 .button(mode)
                 .icon(Icon::ArrowLeftRight)
                 .outline()
-                .when(marking, |b| b.primary())
+                .when(editing_candidates, |b| b.primary())
                 .when(compact, |b| b.small())
                 .w_fill()
                 .tooltip(tooltip)
                 .clicked()
             {
-                self.candidate_mode = !marking;
+                self.candidate_mode = !editing_candidates;
             }
             if ui
                 .button(erase)
