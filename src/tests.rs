@@ -220,13 +220,25 @@ fn candidate_visible(h: &Harness<Rudoku>, cell: Cell, digit: usize) -> bool {
     candidate_has_color(h, cell, digit, |_, g, _| g < 170)
 }
 
+fn candidate_is_red(h: &Harness<Rudoku>, cell: Cell, digit: usize) -> bool {
+    candidate_has_color(h, cell, digit, |r, g, _| r.saturating_sub(g) > 80)
+}
+
 #[test]
 fn keypad_removes_and_restores_visible_candidates_in_one_cell() {
     let mut h = window(1120, 900, 1.0);
     click_cell(&mut h, TARGET);
     let original = h.app.current_board().clone();
     click(&mut h, "填数模式");
-    assert!(h.get(Role::Button, "1").node.is_disabled());
+    for digit in Digit::all() {
+        assert!(!h.get(Role::Button, &digit.to_string()).node.is_disabled());
+    }
+    click(&mut h, "1");
+    assert_eq!(board_value(&h), "R3C7，候选 1、3、5");
+    assert!(candidate_is_red(&h, TARGET, 1));
+    assert!(!candidate_is_red(&h, TARGET, 3));
+    click(&mut h, "1");
+    assert!(!candidate_visible(&h, TARGET, 1));
     assert!(candidate_visible(&h, TARGET, 5));
     click(&mut h, "5");
     assert!(!candidate_visible(&h, TARGET, 5));
@@ -237,8 +249,10 @@ fn keypad_removes_and_restores_visible_candidates_in_one_cell() {
     click(&mut h, "5");
     assert!(candidate_visible(&h, TARGET, 5));
     assert_eq!(board_value(&h), "R3C7，候选 3、5");
+    click(&mut h, "1");
     click(&mut h, "清空候选");
     assert_eq!(board_value(&h), "R3C7，未显示候选");
+    assert!(!candidate_visible(&h, TARGET, 1));
     assert!(!candidate_visible(&h, TARGET, 3));
     assert!(!candidate_visible(&h, TARGET, 5));
     assert!(h.get(Role::Button, "清空候选").node.is_disabled());
@@ -249,6 +263,25 @@ fn keypad_removes_and_restores_visible_candidates_in_one_cell() {
     assert!(candidate_visible(&h, TARGET, 3));
     assert!(!candidate_visible(&h, TARGET, 5));
     assert_eq!(h.app.current_board(), &original);
+}
+
+#[test]
+fn keypad_accepts_conflicting_notes_even_when_no_digit_is_legal() {
+    let mut h = window(1120, 900, 1.0);
+    paste_and_analyze(&mut h, &format!("12345678.........9{}", ".".repeat(63)));
+    let target = cell(0, 8);
+    click_cell(&mut h, target);
+    click(&mut h, "填数模式");
+    assert_eq!(board_value(&h), "R1C9，无候选");
+    click(&mut h, "9");
+    assert_eq!(board_value(&h), "R1C9，候选 9");
+    assert!(candidate_is_red(&h, target, 9));
+    click(&mut h, "分析");
+    assert!(candidate_is_red(&h, target, 9));
+    assert!(has_text(&h, "R1C9 没有可用候选"));
+    click(&mut h, "9");
+    assert_eq!(board_value(&h), "R1C9，无候选");
+    assert!(!candidate_visible(&h, target, 9));
 }
 
 #[test]
@@ -302,8 +335,12 @@ fn keypad_adds_and_removes_candidates_with_auto_display_off_without_changing_ana
     click(&mut h, "下一步");
     assert!(candidate_marked(&h, TARGET, 5, true));
     click(&mut h, "查看执行后");
+    assert!(candidate_is_red(&h, TARGET, 5));
+    assert!(!h.get(Role::Button, "5").node.is_disabled());
+    click(&mut h, "5");
     assert!(!candidate_visible(&h, TARGET, 5));
-    assert!(h.get(Role::Button, "5").node.is_disabled());
+    click(&mut h, "5");
+    assert!(candidate_is_red(&h, TARGET, 5));
     click(&mut h, "查看执行前");
     assert_eq!(board_value(&h), "R3C7，候选 5");
     click(&mut h, "清空候选");
@@ -333,11 +370,14 @@ fn keypad_candidates_are_local_to_empty_cells_and_reset_with_the_puzzle() {
     assert_eq!(board_value(&h), "R3C7，候选 3");
     click(&mut h, "3");
     assert_eq!(board_value(&h), "R3C7，题面数字 3");
+    assert!(candidate_is_red(&h, peer, 3));
+    assert!(!candidate_is_red(&h, peer, 5));
     click(&mut h, "删除");
     assert!(!candidate_visible(&h, TARGET, 3));
     click_cell(&mut h, peer);
     assert!(candidate_visible(&h, peer, 5));
-    assert!(!candidate_visible(&h, peer, 3));
+    assert!(candidate_visible(&h, peer, 3));
+    assert!(!candidate_is_red(&h, peer, 3));
 
     click(&mut h, "填数模式");
     click(&mut h, "重新开始");
@@ -1016,13 +1056,11 @@ fn elimination_steps_show_exact_changes_and_replay_the_selected_target() {
 }
 
 fn candidate_marked(h: &Harness<Rudoku>, c: Cell, digit: usize, deletion: bool) -> bool {
-    candidate_has_color(h, c, digit, |r, g, b| {
-        if deletion {
-            r.saturating_sub(g) > 80
-        } else {
-            g.saturating_sub(r) > 60 && g > b
-        }
-    })
+    if deletion {
+        candidate_is_red(h, c, digit)
+    } else {
+        candidate_has_color(h, c, digit, |r, g, b| g.saturating_sub(r) > 60 && g > b)
+    }
 }
 
 fn candidate_has_color(

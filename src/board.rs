@@ -49,14 +49,14 @@ pub struct CandidateEdits([Option<bool>; 9]);
 /// The keypad, the cell description and the canvas must agree on which digits are present.
 #[derive(Clone, Copy)]
 pub struct CellCandidates {
-    pub available: Candidates,
+    available: Candidates,
     automatic: Candidates,
     pub visible: Candidates,
 }
 
 impl CandidateEdits {
     pub fn edit(&mut self, notes: CellCandidates, digit: Option<Digit>) {
-        for d in notes.available.iter() {
+        for d in Digit::all() {
             let show = match digit {
                 Some(target) if target == d => !notes.visible.contains(d),
                 None if notes.visible.contains(d) => false,
@@ -64,14 +64,6 @@ impl CandidateEdits {
             };
             // Toggling back restores the default, including future switch changes.
             self.0[d.index()] = (show != notes.automatic.contains(d)).then_some(show);
-        }
-    }
-
-    pub fn retain(&mut self, available: Candidates) {
-        for d in Digit::all() {
-            if !available.contains(d) {
-                self.0[d.index()] = None;
-            }
         }
     }
 }
@@ -299,10 +291,14 @@ impl Content<'_> {
         let available = board.candidates(cell);
         let automatic = mark.automatic_candidates(available, show_candidates);
         let edits = candidate_edits[cell.index()];
-        let visible = available
-            .iter()
-            .filter(|&d| edits.0[d.index()].unwrap_or(automatic.contains(d)))
-            .collect();
+        // Manual notes can conflict with the current snapshot, even if it has no legal moves.
+        let visible = if board.value(cell) == Value::Empty {
+            Digit::all()
+                .filter(|&d| edits.0[d.index()].unwrap_or(automatic.contains(d)))
+                .collect()
+        } else {
+            Candidates::EMPTY
+        };
         CellCandidates {
             available,
             automatic,
@@ -352,16 +348,15 @@ impl Content<'_> {
                     ..
                 } => {
                     let notes = self.candidates(cell);
-                    if notes.available.is_empty() {
-                        return "无候选".to_owned();
-                    }
-                    if !candidate_mode && !show_candidates && notes.visible.is_empty() {
+                    if !notes.visible.is_empty() {
+                        format!("候选 {}", list(notes.visible.iter()))
+                    } else if notes.available.is_empty() {
+                        "无候选".to_owned()
+                    } else if !candidate_mode && !show_candidates {
                         // In fill mode the heading still lists legal choices with notes hidden.
                         format!("候选 {}", list(notes.available.iter()))
-                    } else if notes.visible.is_empty() {
-                        "未显示候选".to_owned()
                     } else {
-                        format!("候选 {}", list(notes.visible.iter()))
+                        "未显示候选".to_owned()
                     }
                 }
             },
@@ -521,7 +516,7 @@ impl Grid {
                 Value::Empty => {
                     let mark = marks[cell.index()];
                     let notes = content.candidates_with_mark(cell, mark);
-                    draw_notes(p, (x, y), pitch, notes.visible, mark);
+                    draw_notes(p, (x, y), pitch, notes, mark);
                 }
             }
         }
@@ -658,12 +653,19 @@ fn note_center((x, y): (f32, f32), pitch: f32, digit: Digit) -> (f32, f32) {
     )
 }
 
-fn draw_notes(p: &mut Painter<'_>, (x, y): (f32, f32), pitch: f32, digits: Candidates, mark: Mark) {
+fn draw_notes(
+    p: &mut Painter<'_>,
+    (x, y): (f32, f32),
+    pitch: f32,
+    notes: CellCandidates,
+    mark: Mark,
+) {
     let small = pitch / 3.0;
     let font = Font::ui((small * 0.70).max(11.0)).weight(FontWeight::MEDIUM);
-    for digit in digits.iter() {
+    for digit in notes.visible.iter() {
         let square = matches!(mark, Mark::Notes { square: Some(d), .. } if d == digit);
         let color = match mark {
+            _ if !notes.available.contains(digit) => RED,
             Mark::Place(d) if digit == d => GREEN,
             // A coloring contradiction can strike a witness. Keep its group
             // color on the digit and draw the red deletion line over it.

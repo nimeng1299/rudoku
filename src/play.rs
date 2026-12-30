@@ -128,8 +128,10 @@ impl Rudoku {
 
     pub fn edit_selected(&mut self, digit: Option<Digit>) {
         if self.candidate_mode {
-            let notes = self.board_content().candidates(self.selected);
-            self.candidate_edits[self.selected.index()].edit(notes, digit);
+            if self.current_board().value(self.selected).digit().is_none() {
+                let notes = self.board_content().candidates(self.selected);
+                self.candidate_edits[self.selected.index()].edit(notes, digit);
+            }
             return;
         }
         let mut digits = self.current_board().digits();
@@ -156,9 +158,11 @@ impl Rudoku {
     }
 
     pub fn prepare_analysis(&mut self, board: Board, techniques: Techniques) {
-        // Only discard unavailable edits when adopting a new start, never while browsing.
+        // Keep conflicting notes in empty cells. Browsing a placement only hides its notes.
         for cell in Cell::all() {
-            self.candidate_edits[cell.index()].retain(board.candidates(cell));
+            if board.value(cell).digit().is_some() {
+                self.candidate_edits[cell.index()] = Default::default();
+            }
         }
         self.session = Session::new(board);
         self.session.set_techniques(techniques);

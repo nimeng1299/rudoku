@@ -321,18 +321,14 @@ impl Rudoku {
             } else if current.is_some() {
                 "请选择空格编辑候选数"
             } else {
-                "点数字添加或删除候选"
+                "点数字增删，冲突标红"
             };
             ui.text(hint).text_size(13).muted();
         });
         ui.grid_cols(3).w_fill().gap(6).children(|ui| {
             for digit in KEYPAD_DIGITS {
                 let active = !editing_candidates && current == Some(digit);
-                let disabled = if editing_candidates {
-                    !notes.available.contains(digit)
-                } else {
-                    active
-                };
+                let disabled = active || (editing_candidates && current.is_some());
                 if ui
                     .button(digit)
                     .when(compact, |b| b.small())
