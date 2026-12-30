@@ -25,6 +25,16 @@ fn cell(row: usize, col: usize) -> Cell {
     Cell::new(row, col).unwrap()
 }
 
+fn click_cell(h: &mut Harness<Rudoku>, target: Cell) {
+    let rect = h.get(Role::Image, "数独棋盘").rect();
+    let pitch = (rect.w - 44.0) / 9.0;
+    h.click_at((
+        rect.x + 22.0 + (target.col() as f32 + 0.5) * pitch,
+        rect.y + 22.0 + (target.row() as f32 + 0.5) * pitch,
+    ));
+    assert_eq!(h.app.selected, target);
+}
+
 fn board_value(h: &Harness<Rudoku>) -> String {
     h.get(Role::Image, "数独棋盘")
         .node
@@ -151,6 +161,119 @@ fn has_text(h: &Harness<Rudoku>, part: &str) -> bool {
     h.all(Role::Label)
         .iter()
         .any(|node| node.name().is_some_and(|s| s.contains(part)))
+}
+
+#[test]
+fn keypad_fills_replaces_and_erases_only_the_selected_cell() {
+    let mut h = window(1040, 800, 1.0);
+    click(&mut h, "技巧设置");
+    h.click(Role::Switch, "X-Chain");
+    click(&mut h, "完成");
+    let techniques = h.app.session.techniques();
+    let original = h.app.current_board().clone();
+    click(&mut h, "分析");
+    click_cell(&mut h, TARGET);
+    assert_eq!(board_value(&h), "R3C7，候选 3、5");
+    for name in ["删除", "1"] {
+        let key = h.get(Role::Button, name);
+        assert!(key.node.is_disabled());
+        h.click_at(key.center());
+        assert_eq!(h.app.session.history().len(), 33);
+    }
+    click(&mut h, "3");
+    assert_pending(&h);
+    assert_eq!(h.app.selected, TARGET);
+    assert_eq!(h.app.current_board().value(TARGET).digit(), Digit::new(3));
+    assert!(
+        !h.app
+            .current_board()
+            .candidates(cell(0, 6))
+            .contains(Digit::new(3).unwrap())
+    );
+    assert_eq!(h.app.session.techniques(), techniques);
+
+    click(&mut h, "分析");
+    assert_eq!(h.app.current_board().filled_count(), 50);
+    let same = h.get(Role::Button, "3");
+    assert!(same.node.is_disabled());
+    h.click_at(same.center());
+    assert_eq!(h.app.outcome, Outcome::Complete);
+    click(&mut h, "5");
+    assert_pending(&h);
+    assert_eq!(h.app.current_board().value(TARGET).digit(), Digit::new(5));
+    click(&mut h, "删除");
+    assert_pending(&h);
+    assert_eq!(h.app.current_board(), &original);
+    assert_eq!(board_value(&h), "R3C7，候选 3、5");
+}
+
+#[test]
+fn keypad_edits_the_visible_step_and_discards_stale_deductions() {
+    let mut h = window(920, 725, 1.0);
+    click(&mut h, "分析");
+    h.click(Role::Link, "2.  在 R3C7 填入 3");
+    click(&mut h, "查看执行后");
+    let visible = h.app.current_board().clone();
+    let five = Digit::new(5).unwrap();
+    assert_eq!(visible.excluded_by(TARGET, five), Some(1));
+    click_cell(&mut h, cell(0, 0));
+    click(&mut h, "删除");
+    assert_pending(&h);
+    assert_eq!(h.app.view, View::Initial);
+    assert!(!h.app.after);
+    let mut expected = visible.digits();
+    expected[0] = None;
+    assert_eq!(h.app.current_board().digits(), expected);
+    assert_eq!(h.app.current_board().step_count(), 0);
+    assert_eq!(h.app.current_board().excluded_by(TARGET, five), None);
+    click(&mut h, "分析");
+    assert_eq!(h.app.analysis_start().digits(), expected);
+}
+
+#[test]
+fn keypad_erases_a_solved_digit_and_restart_restores_the_import() {
+    let mut h = window(1040, 800, 1.25);
+    paste_and_analyze(&mut h, fixtures::XY_WING);
+    h.click(Role::Link, "结束盘面");
+    click_cell(&mut h, cell(3, 3));
+    assert_eq!(h.app.current_board().filled_count(), 81);
+    click(&mut h, "删除");
+    assert_pending(&h);
+    assert_eq!(h.app.current_board().filled_count(), 80);
+    click(&mut h, "分析");
+    assert_eq!(h.app.session.history().len(), 1);
+    assert_eq!(h.app.outcome, Outcome::Complete);
+    click(&mut h, "重新开始");
+    assert_pending(&h);
+    assert_eq!(
+        h.app.current_board(),
+        &fixtures::XY_WING.parse::<Board>().unwrap()
+    );
+}
+
+#[test]
+fn keypad_is_reachable_below_the_list_in_the_smallest_window() {
+    let mut h = window(440, 560, 1.0);
+    click_cell(&mut h, TARGET);
+    h.scroll_at((220.0, 400.0), 0.0, 1400.0);
+    h.settle();
+    click(&mut h, "分析");
+    h.scroll_at((220.0, 280.0), 0.0, 1400.0);
+    h.settle();
+    let end = h.get(Role::Link, "结束盘面").rect();
+    for name in ["1", "2", "3", "4", "5", "6", "7", "8", "9", "删除"] {
+        let key = h.get(Role::Button, name).rect();
+        assert!(key.x >= 0.0 && key.x + key.w <= 440.0, "{name} {key:?}");
+        assert!(
+            key.y >= end.y + end.h && key.y + key.h <= 560.0 - FOOTER,
+            "{name} {key:?}"
+        );
+    }
+    click(&mut h, "3");
+    assert_pending(&h);
+    assert_eq!(h.app.current_board().value(TARGET).digit(), Digit::new(3));
+    click(&mut h, "删除");
+    assert_eq!(h.app.current_board().value(TARGET).digit(), None);
 }
 
 #[test]

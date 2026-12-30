@@ -1,8 +1,8 @@
 //! Analyze the displayed snapshot on request. Browsing never moves the session's cursor.
 use crate::Rudoku;
 use rudoku::{
-    Board, Cell, ChainLimit, Contradiction, NextStep, Session, Step, StepError, StepId, Support,
-    Techniques,
+    Board, Cell, ChainLimit, Contradiction, Digit, NextStep, Session, Step, StepError, StepId,
+    Support, Techniques,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -75,8 +75,13 @@ impl Rudoku {
         self.session.snapshot(0).unwrap()
     }
 
+    pub fn starts_at_original(&self) -> bool {
+        let start = self.analysis_start();
+        start.step_count() == 0 && start.givens() == self.original
+    }
+
     pub fn start_label(&self) -> &'static str {
-        if self.analysis_start().step_count() == 0 {
+        if self.starts_at_original() {
             "初始盘面"
         } else {
             "分析起点"
@@ -110,8 +115,21 @@ impl Rudoku {
     }
 
     pub fn load(&mut self, board: Board) {
+        self.original = board.givens();
         self.selected = Cell::default();
         self.prepare_analysis(board, self.session.techniques());
+    }
+
+    pub fn edit_selected(&mut self, digit: Option<Digit>) {
+        let mut digits = self.current_board().digits();
+        if digits[self.selected.index()] == digit {
+            return;
+        }
+        digits[self.selected.index()] = digit;
+        // Old deductions may no longer hold. Rebuild candidates from the visible digits.
+        if let Ok(board) = Board::from_givens(digits) {
+            self.prepare_analysis(board, self.session.techniques());
+        }
     }
 
     pub fn prepare_analysis(&mut self, board: Board, techniques: Techniques) {
@@ -130,10 +148,10 @@ impl Rudoku {
     }
 
     pub fn restart(&mut self) {
-        if self.analysis_start().step_count() == 0 {
+        if self.starts_at_original() {
             self.select(View::Initial);
         } else {
-            self.load(Board::from_givens(self.current_board().givens()).expect("valid givens"));
+            self.load(Board::from_givens(self.original).expect("valid givens"));
         }
     }
 

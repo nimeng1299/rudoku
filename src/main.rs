@@ -8,7 +8,7 @@ mod play;
 
 use cpui::{App, Color, FontSet, IconName as Icon, Key, Locale, Options, Rect, Theme, Ui};
 use play::{Outcome, View};
-use rudoku::{Cell, InputError, Session, Techniques};
+use rudoku::{Board, Cell, Digit, InputError, Session, Techniques};
 
 const BLUE: Color = Color::hex(0x365ee8);
 const PALE_BLUE: Color = Color::hex(0xeaf0ff);
@@ -56,6 +56,7 @@ struct Rudoku {
     selected: Cell,
     notes: bool,
     sample: bool,
+    original: [Option<Digit>; 81],
     session: Session,
     outcome: Outcome,
     view: View,
@@ -68,11 +69,13 @@ struct Rudoku {
 
 impl Default for Rudoku {
     fn default() -> Self {
+        let board: Board = demo::PUZZLE.parse().expect("valid demo puzzle");
         Self {
             selected: Cell::default(),
             notes: true,
             sample: true,
-            session: Session::new(demo::PUZZLE.parse().expect("valid demo puzzle")),
+            original: board.givens(),
+            session: Session::new(board),
             outcome: Outcome::Pending,
             view: View::Initial,
             after: false,
@@ -212,9 +215,7 @@ impl Rudoku {
                     match self.view {
                         View::Step(index) => tag(ui, &format!("第 {} 步", index + 1)),
                         View::End => tag(ui, "结束盘面"),
-                        View::Initial if self.analysis_start().step_count() > 0 => {
-                            tag(ui, self.start_label())
-                        }
+                        View::Initial if !self.starts_at_original() => tag(ui, self.start_label()),
                         View::Initial if self.sample => tag(ui, "示例题"),
                         View::Initial => {}
                     }

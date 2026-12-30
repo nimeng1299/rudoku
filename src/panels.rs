@@ -1,7 +1,7 @@
 use crate::play::{Explanation, Outcome, View};
 use crate::{BLUE, GREEN, PALE_BLUE, RED, Rudoku, tag, technique_names};
 use cpui::{IconName as Icon, Sizing, Ui};
-use rudoku::{ChainLimit, Step, Techniques};
+use rudoku::{Candidates, ChainLimit, Digit, Step, Techniques};
 use std::fmt::{Display, Write};
 
 const ROW_HEIGHT: f32 = 38.0;
@@ -232,7 +232,7 @@ impl Rudoku {
         let count = self.session.history().len();
         // Let a short list fit its rows instead of leaving a gap before the result.
         let rows = count as f32 * (ROW_HEIGHT + ROW_GAP);
-        let short = rows <= height / 4.0;
+        let short = rows <= height / 6.0;
         let expanded = !short || matches!(self.view, View::Step(_));
         ui.column()
             .w_fill()
@@ -278,10 +278,59 @@ impl Rudoku {
                 ui.separator();
                 if let View::Step(index) = self.view {
                     self.step_detail(ui, index);
-                } else {
+                } else if short {
                     self.summary(ui);
+                } else {
+                    ui.scroll()
+                        .fill()
+                        .max_h(104)
+                        .gap(8)
+                        .scrollbar_gutter()
+                        .children(|ui| self.summary(ui));
                 }
+                ui.separator();
+                self.keypad(ui);
             });
+    }
+
+    fn keypad(&mut self, ui: &mut Ui<'_>) {
+        let board = self.current_board();
+        let current = board.value(self.selected).digit();
+        let blocked: Candidates = self
+            .selected
+            .peers()
+            .filter_map(|c| board.value(c).digit())
+            .collect();
+        ui.row().w_fill().gap(8).children(|ui| {
+            ui.icon(Icon::Keyboard).size(18).text_color(BLUE);
+            ui.text("小键盘").font_semibold();
+            ui.text(self.selected).font_semibold().text_color(BLUE);
+            ui.spacer();
+            ui.text("修改盘面会清空推理列表").text_size(13).muted();
+        });
+        ui.grid_cols(5).w_fill().gap(6).children(|ui| {
+            for digit in Digit::all() {
+                let same = current == Some(digit);
+                if ui
+                    .button(digit)
+                    .w_fill()
+                    .when(same, |b| b.primary())
+                    .disabled(same || blocked.contains(digit))
+                    .clicked()
+                {
+                    self.edit_selected(Some(digit));
+                }
+            }
+            if ui
+                .button("删除")
+                .outline()
+                .w_fill()
+                .disabled(current.is_none())
+                .clicked()
+            {
+                self.edit_selected(None);
+            }
+        });
     }
 
     fn step_list(&mut self, ui: &mut Ui<'_>, rows_height: Sizing) {

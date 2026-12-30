@@ -164,6 +164,11 @@ impl Board {
         self.facts.values[cell.index()]
     }
 
+    /// All visible digits, including placements from the current line of play.
+    pub fn digits(&self) -> [Option<Digit>; 81] {
+        self.facts.values.map(Value::digit)
+    }
+
     pub fn givens(&self) -> [Option<Digit>; 81] {
         self.facts.values.map(|value| match value {
             Value::Given(digit) => Some(digit),
