@@ -1,7 +1,7 @@
 use crate::play::{Explanation, Outcome, View};
 use crate::{BLUE, GREEN, PALE_BLUE, RED, Rudoku, tag, technique_names};
 use cpui::{IconName as Icon, Sizing, Ui};
-use rudoku::{Candidates, ChainLimit, Digit, Step, Techniques};
+use rudoku::{ChainLimit, Digit, Step, Techniques};
 use std::fmt::{Display, Write};
 
 const ROW_HEIGHT: f32 = 38.0;
@@ -310,11 +310,6 @@ impl Rudoku {
         let compact = ui.window_size().0 < 920.0;
         let board = self.current_board();
         let current = board.value(self.selected).digit();
-        let blocked: Candidates = self
-            .selected
-            .peers()
-            .filter_map(|c| board.value(c).digit())
-            .collect();
         ui.row().w_fill().gap(8).children(|ui| {
             ui.icon(Icon::Keyboard).size(18).text_color(BLUE);
             ui.text("小键盘").font_semibold();
@@ -330,7 +325,7 @@ impl Rudoku {
                     .when(compact, |b| b.small())
                     .w_fill()
                     .when(same, |b| b.primary())
-                    .disabled(same || blocked.contains(digit))
+                    .disabled(same)
                     .clicked()
                 {
                     self.edit_selected(Some(digit));

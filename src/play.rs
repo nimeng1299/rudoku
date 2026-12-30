@@ -1,8 +1,8 @@
 //! Analyze the displayed snapshot on request. Browsing never moves the session's cursor.
 use crate::Rudoku;
 use rudoku::{
-    Board, Cell, ChainLimit, Contradiction, Digit, NextStep, Session, Step, StepError, StepId,
-    Support, Techniques,
+    Board, Cell, ChainLimit, Contradiction, Digit, NextStep, Session, Status, Step, StepError,
+    StepId, Support, Techniques,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -127,8 +127,20 @@ impl Rudoku {
         }
         digits[self.selected.index()] = digit;
         // Old deductions may no longer hold. Rebuild candidates from the visible digits.
-        if let Ok(board) = Board::from_givens(digits) {
-            self.prepare_analysis(board, self.session.techniques());
+        let (board, conflict) = match Board::from_givens(digits) {
+            Ok(board) => (board, None),
+            Err(_) => {
+                let board = Board::from_givens_unchecked(digits);
+                let conflict = match board.status() {
+                    Status::Contradiction(reason) => Some(reason),
+                    _ => None,
+                };
+                (board, conflict)
+            }
+        };
+        self.prepare_analysis(board, self.session.techniques());
+        if let Some(reason) = conflict {
+            self.outcome = Outcome::Conflict(reason);
         }
     }
 

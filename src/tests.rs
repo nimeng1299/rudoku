@@ -174,12 +174,21 @@ fn keypad_fills_replaces_and_erases_only_the_selected_cell() {
     click(&mut h, "分析");
     click_cell(&mut h, TARGET);
     assert_eq!(board_value(&h), "R3C7，候选 3、5");
-    for name in ["删除", "1"] {
-        let key = h.get(Role::Button, name);
-        assert!(key.node.is_disabled());
-        h.click_at(key.center());
-        assert_eq!(h.app.session.history().len(), 33);
-    }
+    let delete = h.get(Role::Button, "删除");
+    assert!(delete.node.is_disabled());
+    h.click_at(delete.center());
+    assert_eq!(h.app.session.history().len(), 33);
+
+    let conflicting = h.get(Role::Button, "1");
+    assert!(!conflicting.node.is_disabled());
+    h.click_at(conflicting.center());
+    assert!(matches!(
+        h.app.outcome,
+        Outcome::Conflict(rudoku::Contradiction::Duplicate { .. })
+    ));
+    assert_eq!(h.app.current_board().value(TARGET).digit(), Digit::new(1));
+    click(&mut h, "删除");
+    assert_pending(&h);
     click(&mut h, "3");
     assert_pending(&h);
     assert_eq!(h.app.selected, TARGET);

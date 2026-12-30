@@ -47,6 +47,12 @@ pub enum Change<'a> {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Contradiction {
+    Duplicate {
+        unit: Unit,
+        digit: Digit,
+        first: Cell,
+        second: Cell,
+    },
     NoCandidates(Cell),
     NoPosition(Unit, Digit),
 }
@@ -54,6 +60,12 @@ pub enum Contradiction {
 impl fmt::Display for Contradiction {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Duplicate {
+                unit,
+                digit,
+                first,
+                second,
+            } => write!(f, "{unit}的 {first} 和 {second} 重复填写了 {digit}"),
             Self::NoCandidates(cell) => write!(f, "{cell} 没有可用候选"),
             Self::NoPosition(unit, digit) => write!(f, "{unit}缺少数字 {digit}，且没有可放位置"),
         }
@@ -109,11 +121,19 @@ impl Board {
     /// can still have a local contradiction, reported by [Board::status].
     pub fn from_givens(givens: [Option<Digit>; 81]) -> Result<Self, InputError> {
         input::validate_givens(&givens)?;
-        Ok(Self::from_facts(Facts {
+        Ok(Self::from_givens_unchecked(givens))
+    }
+
+    /// Build a board from visible digits without checking for duplicate peers.
+    ///
+    /// The editor uses this to keep an entered conflict visible and highlight
+    /// it in the UI. Puzzle imports should use [Self::from_givens] instead.
+    pub fn from_givens_unchecked(givens: [Option<Digit>; 81]) -> Self {
+        Self::from_facts(Facts {
             values: givens.map(|d| d.map_or(Value::Empty, Value::Given)),
             excluded_by: [[None; 9]; 81],
             step: 0,
-        }))
+        })
     }
 
     fn from_facts(facts: Facts) -> Self {
@@ -227,8 +247,23 @@ impl Board {
             .filter_map(move |(i, cell)| (mask & (1 << i) != 0).then_some(cell))
     }
 
-    /// Report the first contradiction, preferring an empty cell to a missing unit digit.
+    /// Report the first contradiction, preferring duplicate givens, then an empty cell.
     pub fn status(&self) -> Status {
+        for unit in Unit::all() {
+            let mut seen = [None; 9];
+            for cell in unit.cells() {
+                if let Some(digit) = self.value(cell).digit()
+                    && let Some(first) = seen[digit.index()].replace(cell)
+                {
+                    return Status::Contradiction(Contradiction::Duplicate {
+                        unit,
+                        digit,
+                        first,
+                        second: cell,
+                    });
+                }
+            }
+        }
         for cell in Cell::all() {
             if self.value(cell) == Value::Empty && self.candidates(cell).is_empty() {
                 return Status::Contradiction(Contradiction::NoCandidates(cell));

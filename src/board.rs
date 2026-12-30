@@ -234,6 +234,9 @@ impl Content<'_> {
                 ..
             } => {
                 let involved = match reason {
+                    Contradiction::Duplicate { first, second, .. } => {
+                        cell == first || cell == second
+                    }
                     Contradiction::NoCandidates(target) => cell == target,
                     Contradiction::NoPosition(unit, _) => cell.units().contains(&unit),
                 };
