@@ -101,6 +101,12 @@ impl Session {
         let Some(step) = self.techniques.find(board) else {
             return Ok(NextStep::Stuck(self.techniques));
         };
+        if step
+            .chain_length()
+            .is_some_and(|n| n > self.techniques.chain_limit.length())
+        {
+            return Err(StepError::InvalidEvidence);
+        }
         step.verify(board)?;
         Ok(NextStep::Proposed(Proposal {
             revision: self.revision.clone(),

@@ -1,4 +1,4 @@
-use crate::{Board, Cell, Digit, Step, StepError, Unit, UnitKind, Value};
+use crate::{Board, Cell, ChainLimit, Digit, Step, StepError, StrongLink, Unit, UnitKind, Value};
 use StepError::{InvalidEffects, InvalidEvidence};
 
 /// Reconstruct all usable positions directly from the pre-step cells, without
@@ -138,6 +138,24 @@ impl Step {
             } => {
                 verify_coloring(board, *digit, colors, links, targets)?;
             }
+            Self::XChain {
+                digit,
+                links,
+                targets,
+            }
+            | Self::XYChain {
+                digit,
+                links,
+                targets,
+            } => {
+                verify_chain(
+                    board,
+                    *digit,
+                    links,
+                    targets,
+                    matches!(self, Self::XYChain { .. }),
+                )?;
+            }
         }
         if let Some((cell, digit, peers)) = self.placement() {
             if board.value(cell) != Value::Empty || !board.candidates(cell).contains(digit) {
@@ -151,6 +169,77 @@ impl Step {
         }
         Ok(())
     }
+}
+
+fn verify_chain(
+    board: &Board,
+    digit: Digit,
+    links: &[StrongLink],
+    targets: &[Cell],
+    xy: bool,
+) -> Result<(), StepError> {
+    let min = if xy {
+        ChainLimit::XY_MIN
+    } else {
+        ChainLimit::MIN
+    };
+    if !(min.div_ceil(2)..=ChainLimit::MAX.div_ceil(2)).contains(&links.len()) {
+        return Err(InvalidEvidence);
+    }
+    let (first, start_digit) = links[0].ends()[0];
+    let (last, end_digit) = links[links.len() - 1].ends()[1];
+    if start_digit != digit || end_digit != digit {
+        return Err(InvalidEvidence);
+    }
+    let mut seen = [false; 81];
+    let mut previous: Option<(Cell, Digit)> = None;
+    for &link in links {
+        let [entry, exit] = link.ends();
+        if let Some((cell, d)) = previous
+            && (d != entry.1 || !cell.sees(entry.0))
+        {
+            return Err(InvalidEvidence);
+        }
+        match link {
+            StrongLink::Unit {
+                unit,
+                cells: [a, b],
+                digit: d,
+            } if !xy => {
+                if d != digit
+                    || a == b
+                    || seen[a.index()]
+                    || seen[b.index()]
+                    || !positions(board, unit, digit).eq([a.min(b), a.max(b)])
+                {
+                    return Err(InvalidEvidence);
+                }
+                seen[a.index()] = true;
+                seen[b.index()] = true;
+            }
+            StrongLink::Cell {
+                cell,
+                digits: [a, b],
+            } if xy => {
+                if seen[cell.index()]
+                    || a == b
+                    || !board.candidates(cell).iter().eq([a.min(b), a.max(b)])
+                {
+                    return Err(InvalidEvidence);
+                }
+                seen[cell.index()] = true;
+            }
+            _ => return Err(InvalidEvidence),
+        }
+        previous = Some(exit);
+    }
+    let affected = Cell::all().filter(|&c| {
+        !seen[c.index()] && c.sees(first) && c.sees(last) && board.candidates(c).contains(digit)
+    });
+    if targets.is_empty() || !affected.eq(targets.iter().copied()) {
+        return Err(InvalidEffects);
+    }
+    Ok(())
 }
 
 fn verify_coloring(

@@ -319,6 +319,8 @@ fn technique_changes_navigation_and_restart_discard_old_previews() {
         "X-Wing",
         "XY-Wing",
         "简单着色",
+        "X-Chain",
+        "XY-Chain",
     ] {
         h.click(Role::Switch, name);
     }
@@ -426,7 +428,7 @@ fn scroll_back_to_the_first_of_many_steps_then_return_to_completion() {
 #[test]
 fn enabled_techniques_control_preview_stops_and_completion_counts() {
     let mut h = window(1040, 800, 1.0);
-    let all = "最后一格、唯一候选、唯一位置、宫内锁定、行列指向宫、显性数对、隐性数对、显性三数组、隐性三数组、X-Wing、XY-Wing、简单着色";
+    let all = "最后一格、唯一候选、唯一位置、宫内锁定、行列指向宫、显性数对、隐性数对、显性三数组、隐性三数组、X-Wing、XY-Wing、简单着色、X-Chain、XY-Chain";
     paste(&mut h, &".".repeat(81));
     click(&mut h, "提示");
     assert!(has_text(&h, &format!("已检查的技巧为{all}")));
@@ -705,6 +707,8 @@ fn enabling_x_wing_after_a_stall_completes_a_puzzle_and_counts_both_directions()
     let mut h = window(1120, 900, 1.0);
     paste(&mut h, fixtures::X_WING_REPLAY);
     click(&mut h, "技巧设置");
+    h.click(Role::Switch, "X-Chain");
+    h.click(Role::Switch, "XY-Chain");
     h.click(Role::Switch, "X-Wing");
     click(&mut h, "完成");
     apply(&mut h);
@@ -821,6 +825,8 @@ fn enabling_coloring_breaks_a_stall_and_preserves_the_source_for_xy_wing() {
     let mut h = window(1120, 1000, 1.0);
     paste(&mut h, fixtures::COLOR_TRAP);
     click(&mut h, "技巧设置");
+    h.click(Role::Switch, "X-Chain");
+    h.click(Role::Switch, "XY-Chain");
     h.click(Role::Switch, "简单着色");
     click(&mut h, "完成");
     click(&mut h, "提示");
@@ -841,9 +847,118 @@ fn enabling_coloring_breaks_a_stall_and_preserves_the_source_for_xy_wing() {
 }
 
 #[test]
+fn chain_preview_links_both_endpoints_and_strikes_only_common_targets() {
+    let mut h = window(1280, 1120, 1.0);
+    h.click(Role::Switch, "显示候选");
+    for (puzzle, start, end, digit, inner, bridge, target, strong, weak, sight) in [
+        (
+            fixtures::X_CHAIN,
+            cell(6, 3),
+            cell(3, 1),
+            5,
+            cell(8, 4),
+            5,
+            cell(3, 3),
+            "1 强 · 第 8 宫的 5 只能放在 R7C4 或 R9C5",
+            "2 弱 · R9C5 和 R9C2 同在第 9 行",
+            "R4C4 与 R7C4 同在第 4 列，与 R4C2 同在第 4 行",
+        ),
+        (
+            fixtures::XY_CHAIN,
+            cell(6, 2),
+            cell(8, 6),
+            1,
+            cell(6, 2),
+            7,
+            cell(6, 6),
+            "7 强 · R9C7 只剩 6 和 1",
+            "4 弱 · R7C6 和 R9C6 同在第 6 列",
+            "R7C7 与 R7C3 同在第 7 行，与 R9C7 同在第 7 列",
+        ),
+    ] {
+        let purple = |r: u8, g: u8, b: u8| b.saturating_sub(g) > 80 && r > g;
+        paste(&mut h, puzzle);
+        click(&mut h, "提示");
+        assert!(!has_text(&h, strong));
+        assert!(!candidate_has_color(&h, start, digit, purple));
+        click(&mut h, "展开证据");
+        assert!(has_text(&h, strong) && has_text(&h, weak));
+        assert!(has_text(&h, "方框端点"));
+        assert!(candidate_has_color(&h, start, digit, purple));
+        assert!(candidate_has_color(&h, end, digit, purple));
+        assert!(candidate_marked(&h, inner, bridge, false));
+        assert!(!has_text(&h, sight));
+        assert!(!candidate_marked(&h, target, digit, true));
+        click(&mut h, "显示结论");
+        assert!(has_text(&h, sight));
+        assert!(candidate_marked(&h, target, digit, true));
+        assert!(!candidate_marked(&h, end, digit, true));
+        if puzzle == fixtures::XY_CHAIN {
+            assert!(candidate_marked(&h, cell(8, 2), 1, true));
+        }
+        click(&mut h, "应用本步");
+        assert_eq!(h.app.selected, target);
+        click(&mut h, "技巧设置");
+        click(&mut h, "缩短");
+        click(&mut h, "完成");
+        click(&mut h, "候选来源");
+        click(&mut h, &format!("第 1 步删除了候选 {digit}"));
+        assert!(has_text(&h, strong));
+        assert!(has_text(
+            &h,
+            if puzzle == fixtures::X_CHAIN {
+                "检查上限 9 段"
+            } else {
+                "检查上限 7 段"
+            }
+        ));
+        assert!(candidate_has_color(&h, end, digit, purple));
+        click(&mut h, "查看执行后");
+        assert!(!candidate_has_color(&h, end, digit, purple));
+        assert!(!candidate_marked(&h, target, digit, true));
+        click(&mut h, "返回当前");
+    }
+}
+
+#[test]
+fn chain_limit_reports_search_scope_and_cancels_stale_previews() {
+    let mut h = window(1120, 1000, 1.0);
+    paste(&mut h, fixtures::LONG_XY_CHAIN);
+    click(&mut h, "提示");
+    assert!(has_text(&h, "链长上限为 9 段，未检查更长的链"));
+    click(&mut h, "技巧设置");
+    click(&mut h, "加长");
+    assert!(h.get(Role::Button, "加长").node.is_disabled());
+    click(&mut h, "完成");
+    click(&mut h, "提示");
+    click(&mut h, "展开证据");
+    assert!(has_text(&h, "本链 11 段，检查上限 11 段"));
+    assert!(has_text(&h, "11 强 · R9C9 只剩 4 和 9"));
+    click(&mut h, "技巧设置");
+    for _ in 0..4 {
+        click(&mut h, "缩短");
+    }
+    assert!(h.get(Role::Button, "缩短").node.is_disabled());
+    click(&mut h, "完成");
+    assert!(matches!(h.app.view, View::Ready));
+    assert!(h.app.session.history().is_empty());
+    click(&mut h, "提示");
+    assert!(has_text(&h, "XY-Chain 至少需要 7 段，本次已跳过"));
+    assert!(has_text(&h, "简单着色、X-Chain。"));
+    click(&mut h, "技巧设置");
+    for kind in Techniques::default().enabled() {
+        h.click(Role::Switch, kind.name());
+    }
+    click(&mut h, "完成");
+    click(&mut h, "提示");
+    assert!(has_text(&h, "尚未启用技巧"));
+    assert!(!has_text(&h, "未检查更长的链"));
+}
+
+#[test]
 fn enabled_techniques_fit_the_status_bar_at_compact_and_full_widths() {
     let mut h = window(1040, 800, 1.0);
-    for width in [640, 959, 960, 1040, 1119, 1120, 1280] {
+    for width in [640, 959, 960, 1040, 1119, 1120, 1259, 1260, 1280] {
         h.resize(width, 800);
         let labels = h.all(Role::Label);
         let status = labels

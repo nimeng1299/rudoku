@@ -1,7 +1,8 @@
 //! Read-only recognition. Stop at the first enabled technique that makes progress.
 
-use crate::{Board, Candidates, Cell, Digit, Step, Unit, UnitKind};
+use crate::{Board, Candidates, Cell, ChainLimit, Digit, Step, Unit, UnitKind};
 
+mod chains;
 mod coloring;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -18,6 +19,8 @@ pub enum Technique {
     XWing,
     XYWing,
     SimpleColoring,
+    XChain,
+    XYChain,
 }
 
 impl Technique {
@@ -35,6 +38,8 @@ impl Technique {
             Self::XWing => "X-Wing",
             Self::XYWing => "XY-Wing",
             Self::SimpleColoring => "简单着色",
+            Self::XChain => "X-Chain",
+            Self::XYChain => "XY-Chain",
         }
     }
 }
@@ -53,6 +58,9 @@ pub struct Techniques {
     pub x_wing: bool,
     pub xy_wing: bool,
     pub simple_coloring: bool,
+    pub x_chain: bool,
+    pub xy_chain: bool,
+    pub chain_limit: ChainLimit,
 }
 
 impl Default for Techniques {
@@ -70,6 +78,9 @@ impl Default for Techniques {
             x_wing: true,
             xy_wing: true,
             simple_coloring: true,
+            x_chain: true,
+            xy_chain: true,
+            chain_limit: ChainLimit::DEFAULT,
         }
     }
 }
@@ -88,10 +99,13 @@ impl Techniques {
         x_wing: false,
         xy_wing: false,
         simple_coloring: false,
+        x_chain: false,
+        xy_chain: false,
+        chain_limit: ChainLimit::DEFAULT,
     };
 
     /// One order for the settings dialog, search and reporting.
-    pub fn options(&mut self) -> [(Technique, &mut bool); 12] {
+    pub fn options(&mut self) -> [(Technique, &mut bool); 14] {
         [
             (Technique::FullHouse, &mut self.full_house),
             (Technique::NakedSingle, &mut self.naked_single),
@@ -105,6 +119,8 @@ impl Techniques {
             (Technique::XWing, &mut self.x_wing),
             (Technique::XYWing, &mut self.xy_wing),
             (Technique::SimpleColoring, &mut self.simple_coloring),
+            (Technique::XChain, &mut self.x_chain),
+            (Technique::XYChain, &mut self.xy_chain),
         ]
     }
 
@@ -128,6 +144,7 @@ impl Techniques {
             Technique::XWing => x_wing(board),
             Technique::XYWing => xy_wing(board),
             Technique::SimpleColoring => coloring::find(board),
+            Technique::XChain | Technique::XYChain => chains::find(board, kind, self.chain_limit),
         })
     }
 }

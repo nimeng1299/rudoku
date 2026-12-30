@@ -296,7 +296,7 @@ impl Rudoku {
                 if width >= 640.0 {
                     ui.spacer();
                     let techniques = self.session.techniques();
-                    if width < 1120.0 {
+                    if width < 1260.0 {
                         ui.text(format_args!(
                             "启用技巧  {} 项",
                             techniques.enabled().count()
@@ -310,7 +310,7 @@ impl Rudoku {
 }
 
 fn technique_names(techniques: Techniques) -> String {
-    if techniques == Techniques::NONE {
+    if techniques.enabled().next().is_none() {
         return "无".to_owned();
     }
     techniques

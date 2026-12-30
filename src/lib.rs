@@ -2,6 +2,7 @@
 //! Parse a [Board] from text and use a [Session] to request and confirm one step at a time.
 
 mod candidates;
+mod chain;
 mod geometry;
 mod input;
 mod session;
@@ -9,6 +10,7 @@ mod step;
 mod techniques;
 
 pub use candidates::{Candidates, Digit};
+pub use chain::{ChainLimit, StrongLink};
 pub use geometry::{Cell, Unit, UnitKind};
 pub use input::InputError;
 pub use session::{NextStep, Proposal, Record, Session};

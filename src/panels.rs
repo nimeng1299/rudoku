@@ -1,7 +1,7 @@
 use crate::play::{Explanation, Layer, View};
 use crate::{BLUE, GREEN, PALE_BLUE, RED, Rudoku, tag, technique_names};
 use cpui::{IconName as Icon, Ui};
-use rudoku::{Step, Techniques};
+use rudoku::{ChainLimit, Step, Techniques};
 use std::fmt::{Display, Write};
 
 fn list(items: impl IntoIterator<Item = impl Display>) -> String {
@@ -106,6 +106,15 @@ impl Explanation<'_> {
                 )
                 .unwrap();
             }
+            Step::XChain { .. } | Step::XYChain { .. } => {
+                let length = self.step.chain_length().unwrap();
+                let limit = self.chain_limit.length();
+                write!(
+                    text,
+                    "本链 {length} 段，检查上限 {limit} 段。实线表示二选一，虚线表示不能同时成立。"
+                )
+                .unwrap();
+            }
             Step::HiddenSingle { .. }
             | Step::Claiming { .. }
             | Step::NakedPair { .. }
@@ -142,6 +151,9 @@ impl Explanation<'_> {
         for &(target, _) in &removals {
             let [a, b] = match self.step {
                 Step::XYWing { wings, .. } => *wings,
+                Step::XChain { links, .. } | Step::XYChain { links, .. } => {
+                    [links[0].ends()[0].0, links.last().unwrap().ends()[1].0]
+                }
                 Step::SimpleColoring { colors, .. }
                     if !colors.iter().any(|side| side.contains(&target)) =>
                 {
@@ -286,15 +298,27 @@ impl Rudoku {
             }
             View::Stuck => {
                 let techniques = self.session.techniques();
-                if techniques != Techniques::NONE {
+                if techniques.enabled().next().is_some() {
                     ui.text("目前启用的技巧找不到下一步。").w_fill();
-                    ui.text(format_args!(
-                        "已检查的技巧为{}。可在「技巧设置」中调整。",
-                        technique_names(techniques)
-                    ))
-                    .w_fill()
-                    .muted()
-                    .line_height(22);
+                    let limit = techniques.chain_limit.length();
+                    let mut checked = techniques;
+                    checked.xy_chain &= limit >= ChainLimit::XY_MIN;
+                    if checked.enabled().next().is_some() {
+                        ui.text(format_args!(
+                            "已检查的技巧为{}。可在「技巧设置」中调整。",
+                            technique_names(checked)
+                        ))
+                        .w_fill()
+                        .muted()
+                        .line_height(22);
+                    }
+                    if techniques.x_chain || techniques.xy_chain {
+                        let mut scope = format!("链长上限为 {limit} 段，未检查更长的链。");
+                        if techniques.xy_chain && !checked.xy_chain {
+                            scope.push_str("XY-Chain 至少需要 7 段，本次已跳过。");
+                        }
+                        ui.text(scope).w_fill().line_height(22);
+                    }
                 } else {
                     ui.text("尚未启用技巧。请在「技巧设置」中选择至少一项。")
                         .w_fill()

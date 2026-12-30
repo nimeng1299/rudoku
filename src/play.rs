@@ -1,7 +1,8 @@
 //! Explicit user actions drive the session. Drawing only borrows the current view.
 use crate::Rudoku;
 use rudoku::{
-    Board, Cell, Contradiction, NextStep, Proposal, Session, Status, Step, StepError, Support,
+    Board, Cell, ChainLimit, Contradiction, NextStep, Proposal, Session, Status, Step, StepError,
+    Support,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -43,6 +44,7 @@ pub struct Explanation<'a> {
     pub before: &'a Board,
     pub step: &'a Step,
     pub support: &'a Support,
+    pub chain_limit: ChainLimit,
     pub layer: Layer,
     pub after: bool,
 }
@@ -53,6 +55,8 @@ fn target(step: &Step) -> Cell {
         | Step::Claiming { targets, .. }
         | Step::XYWing { targets, .. }
         | Step::SimpleColoring { targets, .. }
+        | Step::XChain { targets, .. }
+        | Step::XYChain { targets, .. }
         | Step::XWing { targets, .. } => targets[0],
         Step::NakedPair { targets, .. }
         | Step::HiddenPair { targets, .. }
@@ -80,6 +84,7 @@ impl Rudoku {
                 before: self.session.board(),
                 step: proposal.step(),
                 support: proposal.support(),
+                chain_limit: self.session.techniques().chain_limit,
                 layer: *layer,
                 after: false,
             }),
@@ -89,6 +94,7 @@ impl Rudoku {
                     before: self.session.snapshot(*index).unwrap(),
                     step: &record.step,
                     support: &record.support,
+                    chain_limit: record.techniques.chain_limit,
                     layer: Layer::Conclusion,
                     after: *after,
                 })

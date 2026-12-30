@@ -1,10 +1,12 @@
-use std::fmt;
+use std::fmt::{self, Write};
 
-use crate::{Board, Cell, Change, ChangeError, Digit, StepId, Technique, Unit, UnitKind, Value};
+use crate::{
+    Board, Cell, Change, ChangeError, Digit, StepId, StrongLink, Technique, Unit, UnitKind, Value,
+};
 
 mod verify;
 
-/// Evidence and all effects of one deduction. Cell lists are in row-major order.
+/// Evidence and all effects of one deduction. Targets are in row-major order.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Step {
     FullHouse {
@@ -97,6 +99,19 @@ pub enum Step {
         /// A conflicting color, or outside cells seeing both colors.
         targets: Vec<Cell>,
     },
+    XChain {
+        digit: Digit,
+        /// Ordered conjugate pairs of this digit, joined by visibility.
+        links: Vec<StrongLink>,
+        targets: Vec<Cell>,
+    },
+    XYChain {
+        /// The digit at both outer ends of the chain.
+        digit: Digit,
+        /// Ordered bivalue cells. Each exit sees the next entry of the same digit.
+        links: Vec<StrongLink>,
+        targets: Vec<Cell>,
+    },
 }
 
 /// Additional facts explaining why the other positions/digits are unavailable.
@@ -173,6 +188,39 @@ fn coordinates(cells: &[Cell]) -> String {
         .map(Cell::to_string)
         .collect::<Vec<_>>()
         .join("、")
+}
+
+fn chain_reason(links: &[StrongLink], digit: Digit) -> String {
+    let mut text = String::new();
+    let mut previous: Option<Cell> = None;
+    for (i, &link) in links.iter().enumerate() {
+        let [(a, x), (b, y)] = link.ends();
+        if let Some(prev) = previous
+            && let Some(unit) = prev.shared_unit(a)
+        {
+            writeln!(
+                text,
+                "{} 弱 · {prev} 和 {a} 同在{unit}，不能都填 {x}。",
+                i * 2
+            )
+            .unwrap();
+        }
+        let n = i * 2 + 1;
+        match link {
+            StrongLink::Unit { unit, .. } => {
+                writeln!(text, "{n} 强 · {unit}的 {x} 只能放在 {a} 或 {b}。").unwrap();
+            }
+            StrongLink::Cell { .. } => {
+                writeln!(text, "{n} 强 · {a} 只剩 {x} 和 {y}。").unwrap();
+            }
+        }
+        previous = Some(b);
+    }
+    if let (Some(first), Some(last)) = (links.first(), previous) {
+        let start = first.ends()[0].0;
+        write!(text, "若起点 {start} 不填 {digit}，每段强关系的后一项就必须成立，随后的弱关系排除下一项，直到终点 {last} 必填 {digit}。因此两个端点至少有一个填 {digit}，链外同时看见两端的格子都不能填 {digit}。").unwrap();
+    }
+    text
 }
 
 impl Step {
@@ -254,12 +302,26 @@ impl Step {
                     let pair: Vec<_> = board.positions(unit, *digit).collect();
                     support.restrict_positions(board, unit, &pair, &[*digit]);
                 }
-                // A row and a block can cite the same absence.
-                support.occupied.sort_unstable();
-                support.occupied.dedup();
-                support.exclusions.sort_unstable();
-                support.exclusions.dedup();
             }
+            Self::XChain { links, .. } | Self::XYChain { links, .. } => {
+                for &link in links {
+                    match link {
+                        StrongLink::Unit { unit, cells, digit } => {
+                            support.restrict_positions(board, unit, &cells, &[digit]);
+                        }
+                        StrongLink::Cell { cell, digits } => {
+                            support.restrict_digits(board, &[cell], &digits);
+                        }
+                    }
+                }
+            }
+        }
+        // A row and a block can cite the same absence.
+        if matches!(self, Self::SimpleColoring { .. } | Self::XChain { .. }) {
+            support.occupied.sort_unstable();
+            support.occupied.dedup();
+            support.exclusions.sort_unstable();
+            support.exclusions.dedup();
         }
         support
     }
@@ -278,11 +340,22 @@ impl Step {
             Self::XWing { .. } => Technique::XWing,
             Self::XYWing { .. } => Technique::XYWing,
             Self::SimpleColoring { .. } => Technique::SimpleColoring,
+            Self::XChain { .. } => Technique::XChain,
+            Self::XYChain { .. } => Technique::XYChain,
         }
     }
 
     pub fn technique(&self) -> &'static str {
         self.kind().name()
+    }
+
+    pub fn chain_length(&self) -> Option<usize> {
+        match self {
+            Self::XChain { links, .. } | Self::XYChain { links, .. } => {
+                (links.len() * 2).checked_sub(1)
+            }
+            _ => None,
+        }
     }
 
     /// Unit to inspect first, if the hint starts with a unit.
@@ -293,7 +366,7 @@ impl Step {
     /// All units to outline before revealing the evidence.
     pub fn focus_units(&self) -> &[Unit] {
         match self {
-            Self::NakedSingle { .. } | Self::XYWing { .. } => &[],
+            Self::NakedSingle { .. } | Self::XYWing { .. } | Self::XYChain { .. } => &[],
             Self::FullHouse { unit, .. }
             | Self::HiddenSingle { unit, .. }
             | Self::NakedPair { unit, .. }
@@ -304,6 +377,10 @@ impl Step {
             | Self::Claiming { line: unit, .. } => std::slice::from_ref(unit),
             Self::XWing { bases, .. } => bases,
             Self::SimpleColoring { links, .. } => links.get(..1).unwrap_or_default(),
+            Self::XChain { links, .. } => match links.first() {
+                Some(StrongLink::Unit { unit, .. }) => std::slice::from_ref(unit),
+                _ => &[],
+            },
         }
     }
 
@@ -332,6 +409,8 @@ impl Step {
                 ..
             }
             | Self::SimpleColoring { digit, targets, .. }
+            | Self::XChain { digit, targets, .. }
+            | Self::XYChain { digit, targets, .. }
             | Self::XWing { digit, targets, .. } => {
                 targets.iter().map(|&cell| (cell, *digit)).collect()
             }
@@ -380,6 +459,18 @@ impl Step {
                     "看看{unit}，{digit} 只能放在哪两格？沿着这两格找找，还有哪些单元也只剩两个位置？"
                 ),
                 None => format!("找找数字 {digit} 只剩两个位置的单元。"),
+            },
+            Self::XChain { digit, .. } => match self.focus_unit() {
+                Some(unit) => {
+                    format!("看看{unit}，{digit} 只剩哪两个位置？从其中一格能看到下一对吗？")
+                }
+                None => format!("找找 {digit} 只剩两个位置的单元。"),
+            },
+            Self::XYChain { links, .. } => match links.first() {
+                Some(StrongLink::Cell { cell, .. }) => {
+                    format!("从 {cell} 的两个候选出发，哪些双候选格能通过相同的数字连起来？")
+                }
+                _ => "找找能通过相同数字连接的双候选格。".to_owned(),
             },
         }
     }
@@ -494,6 +585,9 @@ impl Step {
                     "{premise}未标记格若能同时看见一个圆圈和一个方框，就会受到异色夹击，不能填 {digit}。"
                 )
             }
+            Self::XChain { digit, links, .. } | Self::XYChain { digit, links, .. } => {
+                chain_reason(links, *digit)
+            }
         }
     }
 
@@ -510,6 +604,8 @@ impl Step {
                 ..
             }
             | Self::SimpleColoring { digit, targets, .. }
+            | Self::XChain { digit, targets, .. }
+            | Self::XYChain { digit, targets, .. }
             | Self::XWing { digit, targets, .. } => {
                 format!("删除 {} 的候选 {digit}", coordinates(targets))
             }

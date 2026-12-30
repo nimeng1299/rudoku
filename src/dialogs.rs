@@ -1,6 +1,6 @@
 use crate::{BLUE, RED, Rudoku};
 use cpui::Ui;
-use rudoku::{Digit, Value};
+use rudoku::{ChainLimit, Digit, Value};
 
 impl Rudoku {
     pub(super) fn dialogs(&mut self, ui: &mut Ui<'_>) {
@@ -36,15 +36,39 @@ impl Rudoku {
                 .w_fill()
                 .muted();
             let mut techniques = self.session.techniques();
-            for pair in techniques.options().chunks_mut(2) {
-                ui.row().w_fill().gap(12).children(|ui| {
-                    for (kind, enabled) in pair {
-                        ui.column().w_fill().children(|ui| {
-                            ui.switch(enabled, kind.name());
-                        });
+            ui.column().w_fill().gap(6).children(|ui| {
+                for pair in techniques.options().chunks_mut(2) {
+                    ui.row().w_fill().gap(12).children(|ui| {
+                        for (kind, enabled) in pair {
+                            ui.column().w_fill().children(|ui| {
+                                ui.switch(enabled, kind.name());
+                            });
+                        }
+                    });
+                }
+            });
+            ui.row().w_fill().gap(8).children(|ui| {
+                let n = techniques.chain_limit.length();
+                ui.text(format_args!("链长上限  {n} 段")).font_semibold();
+                ui.spacer();
+                for (label, length) in [("缩短", n - 2), ("加长", n + 2)] {
+                    let limit = ChainLimit::new(length);
+                    if ui
+                        .button(label)
+                        .outline()
+                        .small()
+                        .disabled(limit.is_none())
+                        .clicked()
+                        && let Some(limit) = limit
+                    {
+                        techniques.chain_limit = limit;
                     }
-                });
-            }
+                }
+            });
+            ui.text("强、弱关系各算一段。X-Chain 从 3 段起，XY-Chain 从 7 段起。")
+                .w_fill()
+                .text_size(13)
+                .muted();
             if techniques != self.session.techniques() {
                 self.session.set_techniques(techniques);
                 self.resume();
@@ -62,6 +86,7 @@ impl Rudoku {
                 "点击棋盘选格，按方向键移动。点坐标旁的放大镜可查候选来源。",
                 "用「提示」逐层查看推理。绿色标记表示依据或待填格，删除线表示待删候选。隐藏候选时仍会显示本步涉及的数字。",
                 "XY-Wing 的连线标出中心与两翼，结论中再连到删数格。简单着色用绿圈和紫框区分两组。",
+                "链中实线表示两项恰有一项成立，虚线表示不能同时成立。方框标出两个端点，结论中红线连到共同影响的格子。",
                 "点击历史记录可对照执行前后。按 Esc 取消预览或退出回看。用撤销和重做改变实际进度。",
             ] {
                 ui.text(line).w_fill().line_height(23);

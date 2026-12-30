@@ -59,7 +59,7 @@ enum Mark {
     Blocker,
     Notes {
         highlighted: Candidates,
-        square: bool,
+        square: Option<Digit>,
         removed: Candidates,
     },
     Place(Digit),
@@ -76,12 +76,13 @@ impl Explanation<'_> {
                 {
                     Mark::Focus
                 }
+                Step::XYChain { links, .. } if links[0].ends()[0].0 == cell => Mark::Focus,
                 _ => Mark::None,
             };
         }
         let conclusion = self.layer == Layer::Conclusion;
         let mut highlighted = Candidates::EMPTY;
-        let mut square = false;
+        let mut square = None;
         let mut removed = Candidates::EMPTY;
         // Hidden groups can have both witnesses and removals in one cell.
         let mut mark_group = |cells: &[Cell], digits: &[Digit], targets: &[(Cell, Digit)]| {
@@ -132,9 +133,31 @@ impl Explanation<'_> {
                 targets,
                 ..
             } => {
-                square = colors[1].contains(&cell);
-                if square || colors[0].contains(&cell) {
+                square = colors[1].contains(&cell).then_some(*digit);
+                if square.is_some() || colors[0].contains(&cell) {
                     highlighted = [*digit].into_iter().collect();
+                }
+                if conclusion && targets.contains(&cell) {
+                    removed = [*digit].into_iter().collect();
+                }
+            }
+            Step::XChain {
+                digit,
+                links,
+                targets,
+            }
+            | Step::XYChain {
+                digit,
+                links,
+                targets,
+            } => {
+                highlighted = links
+                    .iter()
+                    .flat_map(|link| link.ends())
+                    .filter_map(|(c, d)| (c == cell).then_some(d))
+                    .collect();
+                if links[0].ends()[0].0 == cell || links.last().unwrap().ends()[1].0 == cell {
+                    square = Some(*digit);
                 }
                 if conclusion && targets.contains(&cell) {
                     removed = [*digit].into_iter().collect();
@@ -378,7 +401,9 @@ impl Grid {
             let bg = match mark {
                 Mark::Conflict => Color::hex(0xffedf0),
                 Mark::Notes { highlighted, .. } if highlighted.is_empty() => Color::hex(0xffedf0),
-                Mark::Notes { square: true, .. } => Color::hex(0xf4ebff),
+                Mark::Notes {
+                    square: Some(_), ..
+                } => Color::hex(0xf4ebff),
                 Mark::Focus
                 | Mark::Blocker
                 | Mark::Notes { .. }
@@ -478,13 +503,31 @@ impl Grid {
                 digit,
             )
         };
-        // Stop at the edges of the candidate marks, including on adjacent cells.
-        let mut link = |a, b, digit, color: Color| {
-            let (x, y) = at(a, digit);
-            let (u, v) = at(b, digit);
-            let inset = pitch * 0.16 / (u - x).hypot(v - y);
+        let mut connect = |(a, x_digit), (b, y_digit), color: Color, dashed| {
+            let (x, y) = at(a, x_digit);
+            let (u, v) = at(b, y_digit);
+            let distance = (u - x).hypot(v - y);
+            // Leave a visible segment even between adjacent notes within a cell.
+            let inset = (pitch * 0.16 / distance).min(0.28);
             let (dx, dy) = ((u - x) * inset, (v - y) * inset);
-            p.line((x + dx, y + dy), (u - dx, v - dy), 2.0, color.alpha(0.42));
+            if dashed {
+                let count = (distance * (1.0 - 2.0 * inset) / 9.0).ceil() as usize;
+                let point = |i: usize| {
+                    let t = inset + i as f32 / (2 * count - 1) as f32 * (1.0 - 2.0 * inset);
+                    (x + t * (u - x), y + t * (v - y))
+                };
+                for i in 0..count {
+                    p.line(point(2 * i), point(2 * i + 1), 2.0, color.alpha(0.8));
+                }
+            } else {
+                let opacity = if a == b { 0.86 } else { 0.48 };
+                p.line(
+                    (x + dx, y + dy),
+                    (u - dx, v - dy),
+                    2.0,
+                    color.alpha(opacity),
+                );
+            }
         };
         match exp.step {
             Step::XYWing {
@@ -493,6 +536,7 @@ impl Grid {
                 digits: [x, y, z],
                 targets,
             } => {
+                let mut link = |a, b, digit, color| connect((a, digit), (b, digit), color, false);
                 link(*pivot, *a, *x, GREEN);
                 link(*pivot, *b, *y, GREEN);
                 if exp.layer == Layer::Conclusion {
@@ -506,7 +550,33 @@ impl Grid {
                 for &unit in links {
                     let mut pair = exp.before.positions(unit, *digit);
                     if let (Some(a), Some(b)) = (pair.next(), pair.next()) {
-                        link(a, b, *digit, BLUE);
+                        connect((a, *digit), (b, *digit), BLUE, false);
+                    }
+                }
+            }
+            Step::XChain {
+                digit,
+                links,
+                targets,
+            }
+            | Step::XYChain {
+                digit,
+                links,
+                targets,
+            } => {
+                let mut previous = None;
+                for link in links {
+                    let [entry, exit] = link.ends();
+                    if let Some(prev) = previous {
+                        connect(prev, entry, BLUE, true);
+                    }
+                    connect(entry, exit, GREEN, false);
+                    previous = Some(exit);
+                }
+                if exp.layer == Layer::Conclusion {
+                    for &target in targets {
+                        connect((target, *digit), links[0].ends()[0], RED, false);
+                        connect((target, *digit), previous.unwrap(), RED, false);
                     }
                 }
             }
@@ -535,7 +605,7 @@ fn draw_notes(
     let small = pitch / 3.0;
     let font = Font::ui((small * 0.70).max(11.0)).weight(FontWeight::MEDIUM);
     for digit in digits.iter() {
-        let square = matches!(mark, Mark::Notes { square: true, .. });
+        let square = matches!(mark, Mark::Notes { square: Some(d), .. } if d == digit);
         let color = match mark {
             Mark::Place(d) if digit == d => GREEN,
             Mark::Notes { removed, .. } if removed.contains(digit) => RED,
@@ -599,6 +669,14 @@ pub fn legend(ui: &mut Ui<'_>, content: Content<'_>) {
         } if exp.layer == Layer::Conclusion && matches!(exp.step, Step::XYWing { .. }) => {
             [("中心与两翼", GREEN), ("目标连线", BLUE), ("待删候选", RED)]
         }
+        Content::Puzzle {
+            explanation: Some(exp),
+            ..
+        } if exp.layer != Layer::Direction && exp.step.chain_length().is_some() => [
+            ("实线强关系", GREEN),
+            ("虚线弱关系", BLUE),
+            ("方框端点", PURPLE),
+        ],
         Content::Puzzle {
             explanation: Some(exp),
             ..

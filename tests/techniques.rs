@@ -4,9 +4,9 @@ use fixtures::{
     CLAIMING, HIDDEN_PAIR, HIDDEN_TRIPLE, NAKED_PAIR, NAKED_TRIPLE, X_WING_COLUMNS, X_WING_ROWS,
 };
 use rudoku::{
-    Board, Cell, Change, Digit, NextStep, Proposal, Session, Status, Step,
+    Board, Cell, ChainLimit, Change, Digit, NextStep, Proposal, Session, Status, Step,
     StepError::{InvalidEffects, InvalidEvidence},
-    Technique, Techniques, Unit,
+    StrongLink, Technique, Techniques, Unit,
     UnitKind::{Block, Column, Row},
     Value,
 };
@@ -850,7 +850,7 @@ fn xy_wing_breaks_a_stall_without_placing_the_resulting_single() {
     assert_eq!(next.support().exclusions, [(cell(7, 5), digit(5), 1)]);
 }
 
-fn bivalue_board(pairs: [(Cell, [Digit; 2]); 3]) -> Board {
+fn bivalue_board<const N: usize>(pairs: [(Cell, [Digit; 2]); N]) -> Board {
     let removals: Vec<_> = pairs
         .into_iter()
         .flat_map(|(cell, keep)| {
@@ -1075,12 +1075,299 @@ fn color_wrap_is_not_a_trap_and_odd_cycles_cannot_prove_an_elimination() {
 }
 
 #[test]
+fn chains_break_old_stalls_and_leave_singles_for_the_next_step() {
+    let x = Step::XChain {
+        digit: digit(5),
+        links: vec![
+            StrongLink::Unit {
+                unit: Unit::new(Block, 7).unwrap(),
+                cells: [cell(7, 4), cell(9, 5)],
+                digit: digit(5),
+            },
+            StrongLink::Unit {
+                unit: Unit::new(Column, 1).unwrap(),
+                cells: [cell(9, 2), cell(4, 2)],
+                digit: digit(5),
+            },
+        ],
+        targets: vec![cell(4, 4)],
+    };
+    let xy = Step::XYChain {
+        digit: digit(1),
+        links: [
+            (cell(7, 3), [1, 7]),
+            (cell(7, 6), [7, 9]),
+            (cell(9, 6), [9, 6]),
+            (cell(9, 7), [6, 1]),
+        ]
+        .map(|(cell, ds)| StrongLink::Cell {
+            cell,
+            digits: ds.map(digit),
+        })
+        .to_vec(),
+        targets: vec![cell(7, 7), cell(9, 3)],
+    };
+    for (puzzle, expected, length, single) in [
+        (fixtures::X_CHAIN, x, 3, "在 R4C4 填入 7"),
+        (fixtures::XY_CHAIN, xy, 7, "在 R7C7 填入 2"),
+    ] {
+        let mut session = Session::new(puzzle.parse().unwrap());
+        session.set_techniques(before(Technique::XChain));
+        stuck(&session);
+        session.set_techniques(Techniques::default());
+        assert_eq!(expected.chain_length(), Some(length));
+        assert_eq!(
+            expected.reason().matches(" 强 · ").count(),
+            length.div_ceil(2)
+        );
+        assert_eq!(expected.reason().matches(" 弱 · ").count(), length / 2);
+        let p = preview(&session);
+        if expected.kind() == Technique::XChain {
+            assert_eq!(p.support().occupied.len(), 14);
+        } else {
+            assert!(!p.support().blockers.is_empty());
+        }
+        let (target, removed) = expected.eliminations()[0];
+        replay(&mut session, expected);
+        let next = preview(&session);
+        assert_eq!(next.step().kind(), Technique::NakedSingle);
+        assert_eq!(next.step().action(), single);
+        assert_eq!(next.support().exclusions, [(target, removed, 1)]);
+    }
+}
+
+#[test]
+fn both_limit_boundaries_invalidate_previews_and_preserve_proof_sources() {
+    for invalid in [0, 1, 2, 4, 10, 12, 13, usize::MAX] {
+        assert!(ChainLimit::new(invalid).is_none());
+    }
+    // Same source as the fixtures. An X-Chain creates an XY-Chain.
+    let puzzle =
+        "504008012672195348108000560859701023406053090703000050961537284287010035345080170";
+    let limit = |length| Techniques {
+        chain_limit: ChainLimit::new(length).unwrap(),
+        ..Techniques::default()
+    };
+    let mut session = Session::new(puzzle.parse().unwrap());
+    session.set_techniques(limit(3));
+    stuck(&session);
+    session.set_techniques(limit(5));
+    let x = preview(&session);
+    assert_eq!(x.step().kind(), Technique::XChain);
+    assert_eq!(x.step().chain_length(), Some(5));
+    assert_eq!(x.step().action(), "删除 R9C4 的候选 6");
+    session.apply(&x).unwrap();
+    stuck(&session);
+    session.set_techniques(limit(7));
+    let xy = preview(&session);
+    assert_eq!(xy.step().kind(), Technique::XYChain);
+    assert_eq!(xy.step().chain_length(), Some(7));
+    assert_eq!(xy.support().exclusions, [(cell(9, 4), digit(6), 1)]);
+    assert_eq!(
+        xy.step().verify(session.snapshot(0).unwrap()),
+        Err(InvalidEvidence)
+    );
+    session.set_techniques(limit(5));
+    assert_eq!(session.apply(&xy), Err(rudoku::StepError::StaleProposal));
+    assert_eq!(session.history().len(), 1);
+    assert_eq!(session.history()[0].techniques, limit(5));
+
+    let mut session = Session::new(fixtures::LONG_XY_CHAIN.parse().unwrap());
+    stuck(&session);
+    session.set_techniques(limit(11));
+    let long = preview(&session);
+    assert_eq!(long.step().chain_length(), Some(11));
+    assert_eq!(long.step().action(), "删除 R9C5 的候选 9");
+    session.apply(&long).unwrap();
+    stuck(&session);
+}
+
+#[test]
+fn x_chain_requires_two_exact_conjugate_pairs_and_a_weak_link() {
+    for (transpose, d) in [(false, digit(5)), (true, digit(8))] {
+        let at = |r, c| if transpose { cell(c, r) } else { cell(r, c) };
+        let units = [1, 4].map(|i| Unit::new(if transpose { Column } else { Row }, i).unwrap());
+        let [a, b, c, e] = [at(2, 2), at(2, 7), at(5, 7), at(5, 3)];
+        let cut = restrict_units(&units, &[a, b, c, e], d);
+        let board = exclude(&cut);
+        let mut session = only(board.clone(), Technique::XChain);
+        let p = preview(&session);
+        assert_eq!(p.support().exclusions.len(), cut.len());
+        let mut targets = vec![at(1, 3), at(3, 3), at(4, 2), at(6, 2)];
+        targets.sort_unstable();
+        let step = |c, targets| Step::XChain {
+            digit: d,
+            links: vec![
+                StrongLink::Unit {
+                    unit: units[0],
+                    cells: [a, b],
+                    digit: d,
+                },
+                StrongLink::Unit {
+                    unit: units[1],
+                    cells: [c, e],
+                    digit: d,
+                },
+            ],
+            targets,
+        };
+        replay(&mut session, step(c, targets.clone()));
+        stuck(&session);
+        for wrong in [vec![], targets[1..].to_vec(), vec![a, b], vec![at(3, 2)]] {
+            assert_eq!(step(c, wrong).verify(&board), Err(InvalidEffects));
+        }
+        let other = at(5, 8);
+        for (keep, claimed) in [
+            (vec![a, b, c, e, at(2, 1)], c),
+            (vec![a, b, c, e, other], c),
+            (vec![a, b, other, e], other),
+        ] {
+            let broken = exclude(&restrict_units(&units, &keep, d));
+            assert_eq!(
+                step(claimed, targets.clone()).verify(&broken),
+                Err(InvalidEvidence)
+            );
+            stuck(&only(broken, Technique::XChain));
+        }
+    }
+}
+
+#[test]
+fn xy_chain_checks_bivalue_cells_digit_continuity_and_the_full_peer_intersection() {
+    for (transpose, numbers) in [(false, [1, 2, 3, 4]), (true, [5, 7, 8, 9])] {
+        let at = |r, c| if transpose { cell(c, r) } else { cell(r, c) };
+        let [a, b, c, e] = [at(2, 2), at(2, 7), at(5, 7), at(5, 4)];
+        let [x, y, z, w] = numbers.map(digit);
+        let pairs = [(a, [x, y]), (b, [y, z]), (c, [z, w]), (e, [w, x])];
+        let board = bivalue_board(pairs);
+        let mut session = only(board.clone(), Technique::XYChain);
+        let mut targets = vec![at(2, 4), at(5, 2)];
+        targets.sort_unstable();
+        let step = |pairs: [(Cell, [Digit; 2]); 4], targets| Step::XYChain {
+            digit: x,
+            links: pairs
+                .map(|(cell, digits)| StrongLink::Cell { cell, digits })
+                .to_vec(),
+            targets,
+        };
+        assert_eq!(preview(&session).support().exclusions.len(), 28);
+        replay(&mut session, step(pairs, targets.clone()));
+        stuck(&session);
+        for wrong in [vec![], targets[1..].to_vec(), vec![a, e], vec![at(2, 9)]] {
+            assert_eq!(step(pairs, wrong).verify(&board), Err(InvalidEffects));
+        }
+        for (i, replacement) in [
+            (2, (at(5, 9), [z, w])), // Cannot see the preceding cell.
+            (1, (b, [digit(6), z])), // Other digits match but the bridge does not.
+            (3, (e, [w, digit(6)])), // Wrong endpoint digit.
+        ] {
+            let mut broken = pairs;
+            broken[i] = replacement;
+            let changed = bivalue_board(broken);
+            assert_eq!(
+                step(broken, targets.clone()).verify(&changed),
+                Err(InvalidEvidence)
+            );
+            stuck(&only(changed, Technique::XYChain));
+        }
+        let extra: Vec<_> = preview(&only(board.clone(), Technique::XYChain))
+            .support()
+            .exclusions
+            .iter()
+            .filter_map(|&(cell, d, _)| ((cell, d) != (b, digit(6))).then_some((cell, d)))
+            .collect();
+        let broken = exclude(&extra);
+        assert_eq!(step(pairs, targets).verify(&broken), Err(InvalidEvidence));
+        stuck(&only(broken, Technique::XYChain));
+    }
+}
+
+#[test]
+fn mixed_strong_links_are_outside_both_chain_rules() {
+    // W-Wing in the plan's AIC evaluation. All three strong links are real.
+    let puzzle =
+        "000000012602105048108042567859761423426853791713004856961537284287419635000000179";
+    let mut session = Session::new(puzzle.parse().unwrap());
+    session.set_techniques(Techniques {
+        chain_limit: ChainLimit::new(11).unwrap(),
+        ..Techniques::default()
+    });
+    stuck(&session);
+    let board = session.board();
+    let [a, b, c, d, target] = [cell(1, 7), cell(2, 7), cell(2, 2), cell(3, 2), cell(1, 2)];
+    let [x, y] = [digit(9), digit(3)];
+    let unit = Unit::new(Row, 1).unwrap();
+    for cell in [a, d] {
+        assert!(board.candidates(cell).iter().eq([y, x]));
+        assert!(target.sees(cell));
+    }
+    assert!(board.candidates(target).contains(x));
+    assert!(board.positions(unit, y).eq([c, b]));
+    let links = vec![
+        StrongLink::Cell {
+            cell: a,
+            digits: [x, y],
+        },
+        StrongLink::Unit {
+            unit,
+            cells: [b, c],
+            digit: y,
+        },
+        StrongLink::Cell {
+            cell: d,
+            digits: [y, x],
+        },
+    ];
+    for step in [
+        Step::XChain {
+            digit: x,
+            links: links.clone(),
+            targets: vec![target],
+        },
+        Step::XYChain {
+            digit: x,
+            links,
+            targets: vec![target],
+        },
+    ] {
+        assert_eq!(step.verify(board), Err(InvalidEvidence));
+    }
+}
+
+#[test]
+fn chain_verification_rejects_repeated_cells_and_invalid_lengths() {
+    for puzzle in [fixtures::X_CHAIN, fixtures::XY_CHAIN] {
+        let session = Session::new(puzzle.parse().unwrap());
+        let p = preview(&session);
+        for n in [0, 1, 2, 7] {
+            let mut step = p.step().clone();
+            let links = match &mut step {
+                Step::XChain { links, .. } | Step::XYChain { links, .. } => links,
+                _ => unreachable!(),
+            };
+            match n {
+                0 | 1 => links.truncate(n),
+                2 => {
+                    // Repeat a strong pair without breaking the adjacent weak links.
+                    let repeat = links[0];
+                    links.insert(1, repeat);
+                }
+                _ => links.resize(n, links[0]),
+            }
+            assert_eq!(step.verify(session.board()), Err(InvalidEvidence));
+        }
+    }
+}
+
+#[test]
 fn a_whole_puzzle_can_be_replayed_and_solved_again_in_the_same_order() {
     for puzzle in [
         "530070000600195000098000060800060003400803001700020006060000280000419005000080079",
         fixtures::X_WING_REPLAY,
         fixtures::XY_WING,
         fixtures::COLOR_TRAP,
+        fixtures::X_CHAIN,
+        fixtures::XY_CHAIN,
     ] {
         check_complete_replay(puzzle);
     }
