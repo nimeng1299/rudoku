@@ -6,6 +6,17 @@ use std::fmt::{Display, Write};
 
 const ROW_HEIGHT: f32 = 38.0;
 const ROW_GAP: f32 = 4.0;
+const KEYPAD_DIGITS: [Digit; 9] = [
+    Digit::new(7).unwrap(),
+    Digit::new(8).unwrap(),
+    Digit::new(9).unwrap(),
+    Digit::new(4).unwrap(),
+    Digit::new(5).unwrap(),
+    Digit::new(6).unwrap(),
+    Digit::new(1).unwrap(),
+    Digit::new(2).unwrap(),
+    Digit::new(3).unwrap(),
+];
 
 fn list(items: impl IntoIterator<Item = impl Display>) -> String {
     items
@@ -230,13 +241,12 @@ impl Explanation<'_> {
 impl Rudoku {
     pub(super) fn steps(&mut self, ui: &mut Ui<'_>, height: f32) {
         let count = self.session.history().len();
-        // Let a short list fit its rows instead of leaving a gap before the result.
+        // Short lists get a flexible gap so the keypad stays at the panel bottom.
         let rows = count as f32 * (ROW_HEIGHT + ROW_GAP);
         let short = rows <= height / 6.0;
-        let expanded = !short || matches!(self.view, View::Step(_));
         ui.column()
             .w_fill()
-            .when(expanded, |c| c.h(height))
+            .h(height)
             .p(16)
             .gap(8)
             .rounded(16)
@@ -288,12 +298,16 @@ impl Rudoku {
                         .scrollbar_gutter()
                         .children(|ui| self.summary(ui));
                 }
+                if short {
+                    ui.spacer();
+                }
                 ui.separator();
                 self.keypad(ui);
             });
     }
 
     fn keypad(&mut self, ui: &mut Ui<'_>) {
+        let compact = ui.window_size().0 < 920.0;
         let board = self.current_board();
         let current = board.value(self.selected).digit();
         let blocked: Candidates = self
@@ -308,11 +322,12 @@ impl Rudoku {
             ui.spacer();
             ui.text("修改盘面会清空推理列表").text_size(13).muted();
         });
-        ui.grid_cols(5).w_fill().gap(6).children(|ui| {
-            for digit in Digit::all() {
+        ui.grid_cols(3).w_fill().gap(6).children(|ui| {
+            for digit in KEYPAD_DIGITS {
                 let same = current == Some(digit);
                 if ui
                     .button(digit)
+                    .when(compact, |b| b.small())
                     .w_fill()
                     .when(same, |b| b.primary())
                     .disabled(same || blocked.contains(digit))
@@ -321,9 +336,12 @@ impl Rudoku {
                     self.edit_selected(Some(digit));
                 }
             }
+        });
+        ui.row().w_fill().children(|ui| {
             if ui
                 .button("删除")
                 .outline()
+                .when(compact, |b| b.small())
                 .w_fill()
                 .disabled(current.is_none())
                 .clicked()
