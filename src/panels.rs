@@ -133,7 +133,11 @@ impl Explanation<'_> {
             _ => {}
         }
         for (cell, digit, step) in &support.exclusions {
-            write!(text, "第 {step} 步已删除 {cell} 的候选 {digit}。").unwrap();
+            match step.saturating_sub(self.start_step) {
+                0 => write!(text, "分析前已删除 {cell} 的候选 {digit}。"),
+                n => write!(text, "第 {n} 步已删除 {cell} 的候选 {digit}。"),
+            }
+            .unwrap();
         }
         text
     }
@@ -242,26 +246,35 @@ impl Rudoku {
                 ui.row().w_fill().gap(8).children(|ui| {
                     ui.icon(Icon::ListOrdered).size(21).text_color(BLUE);
                     ui.heading("推理列表").text_size(18);
-                    tag(ui, &format!("共 {count} 步"));
+                    if self.outcome != Outcome::Pending {
+                        tag(ui, &format!("共 {count} 步"));
+                    }
                     ui.spacer();
+                    let compact = ui.available_width() < 372.0;
                     if ui
                         .button("技巧设置")
                         .small()
                         .outline()
                         .icon(Icon::Settings)
+                        .when(compact, |b| b.icon_only().tooltip("技巧设置"))
                         .clicked()
                     {
                         ui.open_dialog("技巧设置");
                     }
+                    if ui.button("分析").small().primary().clicked() {
+                        self.analyze();
+                    }
                 });
-                self.step_list(
-                    ui,
-                    if short {
-                        Sizing::Fixed(rows)
-                    } else {
-                        Sizing::FILL
-                    },
-                );
+                if self.outcome != Outcome::Pending {
+                    self.step_list(
+                        ui,
+                        if short {
+                            Sizing::Fixed(rows)
+                        } else {
+                            Sizing::FILL
+                        },
+                    );
+                }
                 ui.separator();
                 if let View::Step(index) = self.view {
                     self.step_detail(ui, index);
@@ -279,9 +292,9 @@ impl Rudoku {
         theme.row_height = ROW_HEIGHT;
         theme.muted = PALE_BLUE;
         ui.with_theme(theme, |ui| {
-            let givens = self.session.snapshot(0).unwrap().filled_count();
-            ui.sidebar_item(&mut chosen, View::Initial, "初始盘面")
-                .badge(format_args!("已填 {givens} 格"));
+            let filled = self.analysis_start().filled_count();
+            ui.sidebar_item(&mut chosen, View::Initial, self.start_label())
+                .badge(format_args!("已填 {filled} 格"));
             if history.is_empty() {
                 return;
             }
@@ -352,6 +365,12 @@ impl Rudoku {
 
     fn summary(&self, ui: &mut Ui<'_>) {
         match self.outcome {
+            Outcome::Pending => {
+                ui.text("点击「分析」，从当前盘面生成推理步骤。")
+                    .w_fill()
+                    .muted()
+                    .line_height(22);
+            }
             Outcome::Complete => {
                 let history = self.session.history();
                 ui.text("已完成，全部 27 个单元均符合规则。")

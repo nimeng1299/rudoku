@@ -32,7 +32,7 @@ impl Rudoku {
             self.draft_footer(ui, "粘贴题目");
         });
         ui.dialog("技巧设置").title("启用技巧").children(|ui| {
-            ui.text("更改后会从初始盘面重新生成推理列表。")
+            ui.text("更改设置会清空列表，保留当前盘面。点击「分析」后使用新设置。")
                 .w_fill()
                 .muted();
             let mut techniques = self.session.techniques();
@@ -70,7 +70,7 @@ impl Rudoku {
                 .text_size(13)
                 .muted();
             if techniques != self.session.techniques() {
-                self.load(self.session.snapshot(0).unwrap().clone(), techniques);
+                self.prepare_analysis(self.current_board().clone(), techniques);
             }
             if ui.button("完成").primary().self_end().clicked() {
                 ui.close_dialog("技巧设置");
@@ -81,12 +81,12 @@ impl Rudoku {
             .children(|ui| self.sources(ui));
         ui.dialog("使用说明").title("Rudoku · 使用说明").children(|ui| {
             for line in [
-                "载入题目后，推理列表会按顺序列出每一步，直到数独完成或没有可用的推理。",
+                "点击「分析」，从当前显示的盘面列出后续步骤，直到数独完成或没有可用的推理。再次分析会替换列表。",
                 "点击棋盘选格，按方向键移动。点坐标旁的放大镜可查候选来源。",
                 "点击任一步查看依据，对照执行前后的盘面。绿色标记表示依据或待填格，删除线表示待删候选。隐藏候选时仍会显示本步涉及的数字。",
                 "XY-Wing 的连线标出中心、两翼和删数格。简单着色用绿圈和紫框区分两组。",
                 "链中实线表示两项恰有一项成立，虚线表示不能同时成立。方框标出两个端点，红线连到共同影响的格子。",
-                "用「上一步」「下一步」浏览，点击「结束盘面」查看结果。点击「重新开始」或按 Esc 回到初始盘面。",
+                "用「上一步」「下一步」浏览，点击「结束盘面」查看结果。按 Esc 回到本次分析的起点，点击「重新开始」回到原题。",
             ] {
                 ui.text(line).w_fill().line_height(23);
             }
@@ -100,7 +100,7 @@ impl Rudoku {
         if let Some(error) = self.input_error {
             ui.text(error).text_color(RED).w_fill().line_height(22);
         } else {
-            ui.text("成功载入后将替换当前题目并生成推理列表。")
+            ui.text("成功载入后将替换当前题目并清空推理列表。")
                 .w_fill()
                 .muted()
                 .line_height(22);
@@ -117,7 +117,7 @@ impl Rudoku {
                 };
                 match board {
                     Ok(board) => {
-                        self.load(board, self.session.techniques());
+                        self.load(board);
                         self.sample = false;
                         ui.close_dialog(id);
                     }
@@ -130,12 +130,17 @@ impl Rudoku {
     fn sources(&mut self, ui: &mut Ui<'_>) {
         let cell = self.selected;
         let board = self.current_board();
+        let start = self.analysis_start().step_count();
         let mut jump = None;
         match board.value(cell) {
             Value::Given(digit) => {
                 ui.text(format_args!("题目给定了数字 {digit}。"));
             }
+            Value::Placed { digit, step } if step <= start => {
+                ui.text(format_args!("分析前已填入 {digit}。"));
+            }
             Value::Placed { digit, step } => {
+                let step = step - start;
                 if ui
                     .button(format_args!("第 {step} 步填入了 {digit}"))
                     .outline()
@@ -157,6 +162,11 @@ impl Rudoku {
                                 ui.text(format_args!("{} 已有 {digit}", blockers.join("、")))
                                     .muted();
                             } else if let Some(step) = board.excluded_by(cell, digit) {
+                                if step <= start {
+                                    ui.text(format_args!("分析前已删除候选 {digit}")).muted();
+                                    return;
+                                }
+                                let step = step - start;
                                 if ui
                                     .button(format_args!("第 {step} 步删除了候选 {digit}"))
                                     .outline()

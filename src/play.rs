@@ -1,12 +1,13 @@
-//! Build the full, verified line once per puzzle or technique change.
-//! Browsing only reads snapshots and never moves the session's cursor.
+//! Analyze the displayed snapshot on request. Browsing never moves the session's cursor.
 use crate::Rudoku;
 use rudoku::{
-    Board, Cell, ChainLimit, Contradiction, NextStep, Session, Step, StepError, Support, Techniques,
+    Board, Cell, ChainLimit, Contradiction, NextStep, Session, Step, StepError, StepId, Support,
+    Techniques,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Outcome {
+    Pending,
     Complete,
     Stuck,
     Conflict(Contradiction),
@@ -16,6 +17,7 @@ pub enum Outcome {
 impl Outcome {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Pending => "待分析",
             Self::Complete => "已完成",
             Self::Stuck => "技巧用尽",
             Self::Conflict(_) => "局部矛盾",
@@ -24,10 +26,8 @@ impl Outcome {
     }
 }
 
-pub fn solve(board: Board, techniques: Techniques) -> (Session, Outcome) {
-    let mut session = Session::new(board);
-    session.set_techniques(techniques);
-    let outcome = loop {
+fn solve(session: &mut Session) -> Outcome {
+    loop {
         match session.next_step() {
             Ok(NextStep::Proposed(proposal)) => {
                 // Each verified change fills a cell or removes at least one candidate.
@@ -40,8 +40,7 @@ pub fn solve(board: Board, techniques: Techniques) -> (Session, Outcome) {
             Ok(NextStep::Contradiction(reason)) => break Outcome::Conflict(reason),
             Err(error) => break Outcome::Failed(error),
         }
-    };
-    (session, outcome)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -56,6 +55,7 @@ pub enum View {
 #[derive(Clone, Copy)]
 pub struct Explanation<'a> {
     pub before: &'a Board,
+    pub start_step: StepId,
     pub step: &'a Step,
     pub support: &'a Support,
     pub chain_limit: ChainLimit,
@@ -71,9 +71,21 @@ fn target(step: &Step) -> Cell {
 }
 
 impl Rudoku {
+    pub fn analysis_start(&self) -> &Board {
+        self.session.snapshot(0).unwrap()
+    }
+
+    pub fn start_label(&self) -> &'static str {
+        if self.analysis_start().step_count() == 0 {
+            "初始盘面"
+        } else {
+            "分析起点"
+        }
+    }
+
     pub fn current_board(&self) -> &Board {
         match self.view {
-            View::Initial => self.session.snapshot(0).unwrap(),
+            View::Initial => self.analysis_start(),
             View::Step(index) => self
                 .session
                 .snapshot(index + usize::from(self.after))
@@ -89,6 +101,7 @@ impl Rudoku {
         let record = &self.session.history()[index];
         Some(Explanation {
             before: self.session.snapshot(index).unwrap(),
+            start_step: self.analysis_start().step_count(),
             step: &record.step,
             support: &record.support,
             chain_limit: record.techniques.chain_limit,
@@ -96,9 +109,32 @@ impl Rudoku {
         })
     }
 
-    pub fn load(&mut self, board: Board, techniques: Techniques) {
-        (self.session, self.outcome) = solve(board, techniques);
-        self.select(View::Initial);
+    pub fn load(&mut self, board: Board) {
+        self.selected = Cell::default();
+        self.prepare_analysis(board, self.session.techniques());
+    }
+
+    pub fn prepare_analysis(&mut self, board: Board, techniques: Techniques) {
+        self.session = Session::new(board);
+        self.session.set_techniques(techniques);
+        self.outcome = Outcome::Pending;
+        self.view = View::Initial;
+        self.after = false;
+        self.reveal = true;
+    }
+
+    pub fn analyze(&mut self) {
+        // Keep placements and explicit candidate eliminations from the visible snapshot.
+        self.prepare_analysis(self.current_board().clone(), self.session.techniques());
+        self.outcome = solve(&mut self.session);
+    }
+
+    pub fn restart(&mut self) {
+        if self.analysis_start().step_count() == 0 {
+            self.select(View::Initial);
+        } else {
+            self.load(Board::from_givens(self.current_board().givens()).expect("valid givens"));
+        }
     }
 
     pub fn select(&mut self, view: View) {

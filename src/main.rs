@@ -68,16 +68,12 @@ struct Rudoku {
 
 impl Default for Rudoku {
     fn default() -> Self {
-        let (session, outcome) = play::solve(
-            demo::PUZZLE.parse().expect("valid demo puzzle"),
-            Techniques::default(),
-        );
         Self {
             selected: Cell::default(),
             notes: true,
             sample: true,
-            session,
-            outcome,
+            session: Session::new(demo::PUZZLE.parse().expect("valid demo puzzle")),
+            outcome: Outcome::Pending,
             view: View::Initial,
             after: false,
             reveal: false,
@@ -147,7 +143,7 @@ impl Rudoku {
                     .when(compact, |b| b.icon_only().tooltip("重新开始"))
                     .clicked()
                 {
-                    self.select(View::Initial);
+                    self.restart();
                 }
                 let previous = self.previous();
                 if ui
@@ -216,6 +212,9 @@ impl Rudoku {
                     match self.view {
                         View::Step(index) => tag(ui, &format!("第 {} 步", index + 1)),
                         View::End => tag(ui, "结束盘面"),
+                        View::Initial if self.analysis_start().step_count() > 0 => {
+                            tag(ui, self.start_label())
+                        }
                         View::Initial if self.sample => tag(ui, "示例题"),
                         View::Initial => {}
                     }
@@ -293,7 +292,7 @@ impl Rudoku {
             .children(|ui| {
                 let count = self.session.history().len();
                 let (label, number) = match self.view {
-                    View::Initial if count > 0 => ("初始盘面", 0),
+                    View::Initial if count > 0 => (self.start_label(), 0),
                     View::Step(index) => (if self.after { "执行后" } else { "执行前" }, index + 1),
                     _ => (self.outcome.label(), count),
                 };
