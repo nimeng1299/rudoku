@@ -217,6 +217,80 @@ fn keypad_fills_replaces_and_erases_only_the_selected_cell() {
 }
 
 #[test]
+fn keypad_toggles_pencil_marks_without_filling_or_changing_analysis() {
+    let mut h = window(1120, 900, 1.0);
+    click_cell(&mut h, TARGET);
+    let original = h.app.current_board().clone();
+    click(&mut h, "填数模式");
+    assert!(h.get(Role::Button, "清空标记").node.is_disabled());
+    assert!(h.get(Role::Button, "1").node.is_disabled());
+    click(&mut h, "5");
+    click(&mut h, "3");
+    assert_eq!(board_value(&h), "R3C7，候选 3、5，标记 3、5");
+    click(&mut h, "3");
+    assert_eq!(board_value(&h), "R3C7，候选 3、5，标记 5");
+    assert_eq!(h.app.current_board(), &original);
+
+    let blue = |r, _, b: u8| b.saturating_sub(r) > 100;
+    assert!(candidate_has_color(&h, TARGET, 5, blue));
+    assert!(!candidate_has_color(&h, TARGET, 3, blue));
+    h.click(Role::Switch, "显示候选");
+    assert!(candidate_has_color(&h, TARGET, 5, blue));
+    assert!(!candidate_has_color(&h, TARGET, 3, |_, g, _| g < 170));
+
+    click(&mut h, "分析");
+    assert_eq!(h.app.session.history().len(), 33);
+    click(&mut h, "下一步");
+    assert!(candidate_marked(&h, TARGET, 5, true));
+    click(&mut h, "查看执行后");
+    assert_eq!(board_value(&h), "R3C7，候选 3");
+    assert!(h.get(Role::Button, "5").node.is_disabled());
+    click(&mut h, "查看执行前");
+    assert_eq!(board_value(&h), "R3C7，候选 3、5，标记 5");
+    click(&mut h, "清空标记");
+    assert_eq!(board_value(&h), "R3C7，候选 3、5");
+    assert_eq!(h.app.view, View::Step(0));
+    assert_eq!(h.app.session.history().len(), 33);
+    assert_eq!(h.app.current_board(), &original);
+}
+
+#[test]
+fn keypad_marks_are_local_to_empty_cells_and_reset_with_the_puzzle() {
+    let mut h = window(1040, 800, 1.0);
+    click(&mut h, "填数模式");
+    for digit in Digit::all() {
+        assert!(h.get(Role::Button, &digit.to_string()).node.is_disabled());
+    }
+    assert!(h.get(Role::Button, "清空标记").node.is_disabled());
+
+    let peer = cell(0, 6);
+    click_cell(&mut h, peer);
+    click(&mut h, "3");
+    click(&mut h, "5");
+    click_cell(&mut h, TARGET);
+    click(&mut h, "3");
+    click(&mut h, "候选数模式");
+    assert_eq!(board_value(&h), "R3C7，候选 3、5，标记 3");
+    click(&mut h, "3");
+    assert_eq!(board_value(&h), "R3C7，题面数字 3");
+    click(&mut h, "删除");
+    assert_eq!(board_value(&h), "R3C7，候选 3、5");
+    click_cell(&mut h, peer);
+    assert!(board_value(&h).ends_with("，标记 5"));
+
+    click(&mut h, "填数模式");
+    click(&mut h, "重新开始");
+    click_cell(&mut h, peer);
+    assert!(!board_value(&h).contains("标记"));
+    click(&mut h, "填数模式");
+    click(&mut h, "3");
+    paste(&mut h, demo::PUZZLE);
+    click_cell(&mut h, peer);
+    assert!(!board_value(&h).contains("标记"));
+    assert!(h.find(Role::Button, "填数模式").is_some());
+}
+
+#[test]
 fn keypad_edits_the_visible_step_and_discards_stale_deductions() {
     let mut h = window(920, 725, 1.0);
     click(&mut h, "分析");
@@ -270,7 +344,19 @@ fn keypad_is_reachable_below_the_list_in_the_smallest_window() {
     h.scroll_at((220.0, 280.0), 0.0, 1400.0);
     h.settle();
     let end = h.get(Role::Link, "结束盘面").rect();
-    for name in ["1", "2", "3", "4", "5", "6", "7", "8", "9", "删除"] {
+    for name in [
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+        "6",
+        "7",
+        "8",
+        "9",
+        "填数模式",
+        "删除",
+    ] {
         let key = h.get(Role::Button, name).rect();
         assert!(key.x >= 0.0 && key.x + key.w <= 440.0, "{name} {key:?}");
         assert!(
@@ -278,6 +364,11 @@ fn keypad_is_reachable_below_the_list_in_the_smallest_window() {
             "{name} {key:?}"
         );
     }
+    click(&mut h, "填数模式");
+    click(&mut h, "3");
+    click(&mut h, "清空标记");
+    click(&mut h, "候选数模式");
+    assert_eq!(h.app.session.history().len(), 33);
     click(&mut h, "3");
     assert_pending(&h);
     assert_eq!(h.app.current_board().value(TARGET).digit(), Digit::new(3));

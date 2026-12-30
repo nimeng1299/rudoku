@@ -8,7 +8,7 @@ mod play;
 
 use cpui::{App, Color, FontSet, IconName as Icon, Key, Locale, Options, Rect, Theme, Ui};
 use play::{Outcome, View};
-use rudoku::{Board, Cell, Digit, InputError, Session, Techniques};
+use rudoku::{Board, Candidates, Cell, Digit, InputError, Session, Techniques};
 
 const BLUE: Color = Color::hex(0x365ee8);
 const PALE_BLUE: Color = Color::hex(0xeaf0ff);
@@ -54,7 +54,9 @@ fn main() -> Result<(), cpui::Error> {
 
 struct Rudoku {
     selected: Cell,
-    notes: bool,
+    show_candidates: bool,
+    candidate_mode: bool,
+    pencil_marks: [Candidates; 81],
     sample: bool,
     original: [Option<Digit>; 81],
     session: Session,
@@ -72,7 +74,9 @@ impl Default for Rudoku {
         let board: Board = demo::PUZZLE.parse().expect("valid demo puzzle");
         Self {
             selected: Cell::default(),
-            notes: true,
+            show_candidates: true,
+            candidate_mode: false,
+            pencil_marks: [Candidates::EMPTY; 81],
             sample: true,
             original: board.givens(),
             session: Session::new(board),
@@ -173,7 +177,7 @@ impl Rudoku {
                     self.select(view);
                 }
                 ui.spacer();
-                ui.switch(&mut self.notes, "显示候选");
+                ui.switch(&mut self.show_candidates, "显示候选");
                 if !compact {
                     divider(ui);
                 }
@@ -195,7 +199,8 @@ impl Rudoku {
         let mut selected = self.selected;
         let content = board::Content::Puzzle {
             board: self.current_board(),
-            notes: self.notes,
+            show_candidates: self.show_candidates,
+            pencil_marks: &self.pencil_marks,
             explanation: self.explanation(),
             conflict: match self.outcome {
                 Outcome::Conflict(reason) => Some(reason),

@@ -1,5 +1,6 @@
 use cpui::{Color, CursorIcon, Font, FontWeight, Key, Painter, Rect, Response, Ui};
 
+use crate::panels::list;
 use crate::play::Explanation;
 use crate::{BLUE, GREEN, INK, MUTED, PALE_BLUE, RED, WHITE};
 use rudoku::{Board, Candidates, Cell, Contradiction, Digit, InputError, Step, Value};
@@ -45,7 +46,8 @@ impl Draft {
 pub enum Content<'a> {
     Puzzle {
         board: &'a Board,
-        notes: bool,
+        show_candidates: bool,
+        pencil_marks: &'a [Candidates; 81],
         explanation: Option<Explanation<'a>>,
         conflict: Option<Contradiction>,
     },
@@ -259,16 +261,21 @@ impl Content<'_> {
             Value::Placed { digit, .. } => format!("推导数字 {digit}"),
             Value::Empty => match self {
                 Self::Draft(_) => "空格".to_string(),
-                Self::Puzzle { board, .. } => {
-                    let digits = board
-                        .candidates(cell)
-                        .iter()
-                        .map(|d| d.to_string())
-                        .collect::<Vec<_>>();
-                    if digits.is_empty() {
-                        "无候选".to_owned()
+                Self::Puzzle {
+                    board,
+                    pencil_marks,
+                    ..
+                } => {
+                    let candidates = board.candidates(cell);
+                    if candidates.is_empty() {
+                        return "无候选".to_owned();
+                    }
+                    let marks = pencil_marks[cell.index()].intersection(candidates);
+                    let digits = list(candidates.iter());
+                    if marks.is_empty() {
+                        format!("候选 {digits}")
                     } else {
-                        format!("候选 {}", digits.join("、"))
+                        format!("候选 {digits}，标记 {}", list(marks.iter()))
                     }
                 }
             },
@@ -426,13 +433,20 @@ impl Grid {
                     centered(p, font, center, DIGITS[digit.index()], BLUE)
                 }
                 Value::Empty => {
-                    if let Content::Puzzle { board, notes, .. } = content {
+                    if let Content::Puzzle {
+                        board,
+                        show_candidates,
+                        pencil_marks,
+                        ..
+                    } = content
+                    {
                         draw_notes(
                             p,
                             (x, y),
                             pitch,
                             board.candidates(cell),
-                            notes,
+                            show_candidates,
+                            pencil_marks[cell.index()],
                             marks[cell.index()],
                         );
                     }
@@ -577,12 +591,14 @@ fn draw_notes(
     (x, y): (f32, f32),
     pitch: f32,
     digits: Candidates,
-    notes: bool,
+    show_candidates: bool,
+    pencil_marks: Candidates,
     mark: Mark,
 ) {
     let small = pitch / 3.0;
     let font = Font::ui((small * 0.70).max(11.0)).weight(FontWeight::MEDIUM);
     for digit in digits.iter() {
+        let penciled = pencil_marks.contains(digit);
         let square = matches!(mark, Mark::Notes { square: Some(d), .. } if d == digit);
         let color = match mark {
             Mark::Place(d) if digit == d => GREEN,
@@ -596,10 +612,12 @@ fn draw_notes(
                 }
             }
             Mark::Notes { removed, .. } if removed.contains(digit) => RED,
-            _ if notes => Color::hex(0x596b87),
+            _ if penciled => BLUE,
+            _ if show_candidates => Color::hex(0x596b87),
             _ => continue,
         };
         let at = note_center((x, y), pitch, digit);
+        let font = if penciled { font.bold() } else { font };
         centered(p, font, at, DIGITS[digit.index()], color);
         let radius = small * 0.46;
         if let Mark::Notes {

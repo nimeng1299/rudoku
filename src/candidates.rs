@@ -54,6 +54,10 @@ impl Candidates {
         self.0 & (1 << digit.index()) != 0
     }
 
+    pub fn toggle(&mut self, digit: Digit) {
+        self.0 ^= 1 << digit.index();
+    }
+
     pub fn len(self) -> usize {
         self.0.count_ones() as usize
     }
